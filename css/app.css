@@ -170,9 +170,10 @@ tr.row-link:hover td { background: var(--surface-2); }
 .checkin { display: grid; grid-template-columns: minmax(300px, 5fr) minmax(320px, 6fr); gap: 20px; align-items: start; }
 .checkin > * { min-width: 0; }
 .scanner { padding: 0; overflow: hidden; }
-#reader { width: 100%; min-height: 280px; background: #111; color: #ddd; display: grid; place-items: center; text-align: center; }
-#reader video { width: 100% !important; height: auto; display: block; }
-.reader-idle { padding: 24px; max-width: 34ch; line-height: 1.4; }
+#reader { position: relative; width: 100%; min-height: 260px; background: #111; color: #ddd; overflow: hidden; }
+#reader video { width: 100% !important; height: auto !important; display: block; }
+.reader-idle { min-height: 260px; display: grid; place-items: center; text-align: center; padding: 24px; }
+.reader-idle > span { max-width: 34ch; line-height: 1.45; }
 .scan-tools { padding: 14px 16px; display: grid; gap: 12px; border-top: 1px solid var(--line); }
 .manual { display: flex; gap: 8px; }
 .manual input { flex: 1; }

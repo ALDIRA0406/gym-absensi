@@ -17,9 +17,9 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, listCameras, cameraSupport, explainCameraError, isScanning } from './scan.js';
+import { startScan, stopScan, scanImageFile, listCameras, cameraSupport, explainCameraError, isScanning } from './scan.js';
 import {
-  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
+  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
 
 let view = $('#view');
@@ -163,10 +163,12 @@ function viewCheckin() {
     ${noMembers ? `<div class="notice warn" style="margin-bottom:16px">Belum ada member. <a href="#/members">Tambah member</a> atau <a href="#/settings">isi data demo di Pengaturan</a> untuk mencoba.</div>` : ''}
     <div class="checkin">
       <section class="panel scanner" aria-label="Pemindai QR">
-        <div id="reader"><div class="reader-idle">Kamera mati. Ketuk <b>Nyalakan kamera</b>, lalu arahkan QR kartu member ke kamera.</div></div>
+        <div id="reader"><div class="reader-idle"><span>Kamera mati. Ketuk <b>Nyalakan kamera</b>, lalu arahkan QR kartu member ke kamera.</span></div></div>
         <div class="scan-tools">
           <div class="row">
             <button class="btn primary" id="cam-btn" type="button">Nyalakan kamera</button>
+            <label class="btn" for="qr-file" style="cursor:pointer">Scan foto QR</label>
+            <input id="qr-file" type="file" accept="image/*" class="sr-only">
             <select id="cam-select" aria-label="Pilih kamera" hidden></select>
           </div>
           <p class="muted" id="cam-msg" aria-live="polite"></p>
@@ -301,10 +303,14 @@ function viewCheckin() {
   const camBtn = $('#cam-btn');
   const camMsg = $('#cam-msg');
   const camSel = $('#cam-select');
+  const CAM_PREF_KEY = 'gymabsensi.cam';
   const stopUi = () => {
     camBtn.textContent = 'Nyalakan kamera';
     readerEl.innerHTML = idleHtml;
   };
+  const savedCam = () => { try { return localStorage.getItem(CAM_PREF_KEY) || null; } catch { return null; } };
+  const saveCam = (id) => { try { if (id) localStorage.setItem(CAM_PREF_KEY, id); } catch { /* abaikan */ } };
+
   const start = async (deviceId = null) => {
     const sup = cameraSupport();
     if (!sup.ok) { camMsg.textContent = sup.msg; return; }
@@ -312,16 +318,24 @@ function viewCheckin() {
     camBtn.disabled = true;
     try {
       readerEl.innerHTML = '';
-      await startScan('reader', (txt) => handle(txt, 'Kamera HP'), deviceId);
+      let chosen = deviceId;
+      if (!chosen) {
+        const pref = savedCam();
+        if (pref) {
+          const camsNow = await listCameras();
+          if (camsNow.some((c) => c.id === pref)) chosen = pref;
+        }
+      }
+      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), chosen);
       camBtn.textContent = 'Matikan kamera';
-      camMsg.textContent = 'Kamera aktif. Arahkan QR ke dalam kotak.';
+      camMsg.textContent = info.label ? `Kamera aktif (${info.label}). Arahkan QR ke kamera.` : 'Kamera aktif. Arahkan QR ke kamera.';
       const cams = await listCameras();
       if (cams.length > 1) {
         camSel.hidden = false;
-        if (!camSel.options.length) {
-          camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
-        }
+        camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
+        if (info.deviceId && cams.some((c) => c.id === info.deviceId)) camSel.value = info.deviceId;
       }
+      if (info.deviceId) saveCam(info.deviceId);
     } catch (err) {
       stopUi();
       camMsg.textContent = explainCameraError(err);
@@ -338,7 +352,22 @@ function viewCheckin() {
       start(camSel.hidden ? null : camSel.value);
     }
   });
-  camSel.addEventListener('change', () => start(camSel.value));
+  camSel.addEventListener('change', () => { saveCam(camSel.value); start(camSel.value); });
+  $('#qr-file').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (isScanning()) stopUi();
+    camMsg.textContent = 'Membaca QR dari foto...';
+    try {
+      const txt = await scanImageFile(file);
+      lastRaw = '';
+      handle(txt, 'Foto QR', false);
+      camMsg.textContent = 'QR berhasil dibaca dari foto.';
+    } catch {
+      camMsg.textContent = 'QR tidak terbaca pada foto ini. Pastikan kode QR terlihat jelas, tidak terpotong, dan cukup terang.';
+    }
+  });
 
   const timer = setInterval(() => { if (autoCloseStale()) { renderOcc(); renderRecent(); } }, 30000);
   leave = async () => { clearInterval(timer); await stopScan(); };
@@ -570,7 +599,7 @@ function viewMember(id) {
             </div>
           </div>
         </div>
-        <div class="row"><button class="btn" id="print" type="button">Cetak kartu</button></div>
+        <div class="row"><button class="btn" id="print" type="button">Cetak kartu</button><button class="btn" id="dl-qr" type="button">Unduh QR (.png)</button></div>
         <p class="muted">QR berisi kode acak, bukan nomor urut, sehingga tidak bisa ditebak.</p>
       </div>
       <div style="display:grid;gap:16px">
@@ -601,6 +630,10 @@ function viewMember(id) {
     </div>`;
 
   $('#print').addEventListener('click', () => window.print());
+  $('#dl-qr').addEventListener('click', () => {
+    try { downloadQrPng(m, d.settings.gymName); toast(`Gambar QR-${m.code}.png diunduh.`); }
+    catch (err) { toast(err.message); }
+  });
   $('#edit').addEventListener('click', () => {
     const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
       await saveMemberFromForm(fd, m);

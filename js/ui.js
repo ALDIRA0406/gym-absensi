@@ -79,6 +79,45 @@ export function qrSvg(text) {
 
 export const qrPayload = (member) => `GYMQR:${member.token}`;
 
+/** Unduh gambar PNG QR siap kirim/simpan di HP member. */
+export function downloadQrPng(member, gymName = 'Gym') {
+  if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');
+  const qr = globalThis.qrcode(0, 'M');
+  qr.addData(qrPayload(member));
+  qr.make();
+  const n = qr.getModuleCount();
+  const m = 4;
+  const scale = Math.max(8, Math.floor(380 / (n + m * 2)));
+  const qrSize = (n + m * 2) * scale;
+  const pad = 28;
+  const footer = 74;
+  const c = document.createElement('canvas');
+  c.width = qrSize + pad * 2;
+  c.height = qrSize + pad * 2 + footer;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#000000';
+  for (let r = 0; r < n; r++) {
+    for (let col = 0; col < n; col++) {
+      if (qr.isDark(r, col)) ctx.fillRect(pad + (col + m) * scale, pad + (r + m) * scale, scale, scale);
+    }
+  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#1f1b16';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText(member.name, c.width / 2, qrSize + pad + 24, c.width - 32);
+  ctx.fillStyle = '#5f584e';
+  ctx.font = '600 16px sans-serif';
+  ctx.fillText(`${member.code} · ${gymName}`, c.width / 2, qrSize + pad + 52, c.width - 32);
+  const a = document.createElement('a');
+  a.href = c.toDataURL('image/png');
+  a.download = `QR-${member.code}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 export function avatar(member, cls = '') {
   if (member?.photo) return `<img class="avatar ${cls}" src="${member.photo}" alt="Foto ${esc(member.name)}" width="84" height="84">`;
   return `<div class="avatar ${cls}" aria-hidden="true">${esc(initials(member?.name))}</div>`;
