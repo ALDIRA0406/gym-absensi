@@ -61,6 +61,8 @@ function ensure_schema(PDO $pdo): void {
       plan_id VARCHAR(48) NULL,
       start_date VARCHAR(10) NULL,
       end_date VARCHAR(10) NULL,
+      start_at VARCHAR(32) NULL,
+      end_at VARCHAR(32) NULL,
       status VARCHAR(20) NOT NULL DEFAULT 'active',
       note TEXT NOT NULL,
       photo $bigText NULL,
@@ -161,6 +163,56 @@ function ensure_schema(PDO $pdo): void {
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_den_at ON denied(at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_at ON payments(paid_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_member ON payments(member_id)');
+  }
+
+  $hasStartAt = false;
+  if ($isSqlite) {
+    $cols = $pdo->query('PRAGMA table_info(members)')->fetchAll();
+    foreach ($cols as $col) {
+      if (($col['name'] ?? '') === 'start_at') { $hasStartAt = true; break; }
+    }
+    if (!$hasStartAt) {
+      $pdo->exec('ALTER TABLE members ADD COLUMN start_at VARCHAR(32) NULL');
+      $pdo->exec('ALTER TABLE members ADD COLUMN end_at VARCHAR(32) NULL');
+    }
+  } else {
+    $hasStartAt = (bool)$pdo->query("SHOW COLUMNS FROM members LIKE 'start_at'")->fetch();
+    if (!$hasStartAt) {
+      $pdo->exec('ALTER TABLE members ADD COLUMN start_at VARCHAR(32) NULL AFTER start_date, ADD COLUMN end_at VARCHAR(32) NULL AFTER end_date');
+    }
+  }
+
+  if (!$hasStartAt) {
+    // Migrasi satu kali untuk member yang sudah ada agar masa aktif dihitung presisi per jam daftar.
+    $planDays = [];
+    foreach ($pdo->query('SELECT id, days FROM plans')->fetchAll() as $pl) {
+      $planDays[$pl['id']] = max(1, (int)$pl['days']);
+    }
+    $rows = $pdo->query('SELECT id, plan_id, start_date, end_date, created_at FROM members WHERE start_at IS NULL AND start_date IS NOT NULL AND end_date IS NOT NULL')->fetchAll();
+    $upd = $pdo->prepare('UPDATE members SET start_at = ?, end_at = ?, end_date = ? WHERE id = ?');
+    $bumped = false;
+    foreach ($rows as $row) {
+      $sd = (string)$row['start_date'];
+      $ed = (string)$row['end_date'];
+      $ca = (string)($row['created_at'] ?? '');
+      $startAt = ($ca !== '' && substr($ca, 0, 10) === $sd) ? $ca : ($sd . 'T00:00:00+07:00');
+      $sTs = strtotime($startAt);
+      if ($sTs === false) { $startAt = $sd . 'T00:00:00+07:00'; $sTs = strtotime($startAt); }
+      $days = isset($planDays[$row['plan_id'] ?? '']) ? $planDays[$row['plan_id']] : null;
+      if ($days !== null && $ed === date('Y-m-d', strtotime($sd . ' +' . ($days - 1) . ' days'))) {
+        $eTs = $sTs + $days * 86400;
+        $endAt = date('c', $eTs);
+        $ed = date('Y-m-d', $eTs);
+      } else {
+        $endAt = $ed . 'T23:59:59+07:00';
+      }
+      $upd->execute([$startAt, $endAt, $ed, $row['id']]);
+      $bumped = true;
+    }
+    if ($bumped) {
+      $curRev = (int)($pdo->query("SELECT v FROM meta WHERE k = 'rev'")->fetchColumn() ?: 1);
+      $pdo->prepare('UPDATE meta SET v = ? WHERE k = ?')->execute([(string)($curRev + 1), 'rev']);
+    }
   }
 
   $ign = $isSqlite ? 'INSERT OR IGNORE' : 'INSERT IGNORE';

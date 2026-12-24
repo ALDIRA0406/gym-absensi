@@ -220,6 +220,21 @@ $extPaid = call_api('POST', 'member_extend', [
 ]);
 ok('perpanjang paket + catat pembayaran tersimpan', count($extPaid['data']['payments']) === 2 && (int)$extPaid['data']['payments'][1]['amount'] === 125000);
 
+$m24Res = call_api('POST', 'member_save', [
+  'name' => 'Test 24 Jam',
+  'status' => 'active',
+  'planId' => 'p-harian',
+  'startAt' => '2026-12-24T19:24:00+07:00',
+  'endAt' => '2026-12-25T19:24:00+07:00',
+]);
+$m24 = array_values(array_filter($m24Res['data']['members'], fn($x) => $x['name'] === 'Test 24 Jam'))[0];
+$m24Db = ['start_date' => $m24['start'], 'end_date' => $m24['end'], 'start_at' => $m24['startAt'], 'end_at' => $m24['endAt']];
+ok('paket 24 jam tetap aktif lewat tengah malam (00:06) dan habis tepat setelah 24 jam',
+  membership_state($m24Db, '2026-12-25', strtotime('2026-12-25T00:06:00+07:00'))['ok'] === true
+  && membership_state($m24Db, '2026-12-25', strtotime('2026-12-25T19:25:00+07:00'))['ok'] === false
+);
+call_api('POST', 'member_delete', ['memberId' => $m24['id']]);
+
 $delPay = call_api('POST', 'payment_delete', ['paymentId' => $extPaid['data']['payments'][1]['id']]);
 ok('owner bisa menghapus catatan pembayaran', count($delPay['data']['payments']) === 1);
 

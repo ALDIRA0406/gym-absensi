@@ -152,6 +152,8 @@ export function newMember(fields) {
     planId: null,
     start: null,
     end: null,
+    startAt: null,
+    endAt: null,
     status: 'active',
     note: '',
     photo: null,
@@ -595,7 +597,7 @@ export async function saveMemberRemote(fields, existingId = '') {
 export async function extendMemberRemote(memberId, planId, payment = null) {
   const res = await apiFetch('member_extend', { method: 'POST', body: { memberId, planId, ...(payment || {}) } });
   if (res.data) hydrateSnapshot(res.data);
-  return res.end;
+  return res.endAt || res.end;
 }
 
 export async function deleteMemberRemote(memberId) {

@@ -1,7 +1,7 @@
 // Logika inti absensi: scan QR -> MASUK / KELUAR / DITOLAK, tutup otomatis, koreksi manual.
 
 import { getDb, save, findMemberById, findPlan, addAudit } from './store.js';
-import { uid, dateKey, parseDateKey, dayDiff, atTime, timeStr, fmtDate, monthKey, toMinutes } from './util.js';
+import { uid, dateKey, parseDateKey, dayDiff, atTime, timeStr, fmtDate, monthKey, toMinutes, toLocalIso } from './util.js';
 
 export const REASONS = {
   unknown: 'QR tidak dikenal',
@@ -55,15 +55,27 @@ function lastEventOf(memberId) {
   return null;
 }
 
-/** Status paket pada tanggal tertentu. */
+/** Status paket pada waktu tertentu (mendukung jam presisi `startAt`/`endAt` serta kompatibilitas data tanggal lama). */
 export function membershipState(member, now = new Date()) {
-  if (!member.end || !member.start) return { ok: false, code: 'nopackage', daysLeft: null };
+  if (member.startAt && member.endAt) {
+    const sTs = new Date(member.startAt).getTime();
+    const eTs = new Date(member.endAt).getTime();
+    if (!isNaN(sTs) && !isNaN(eTs)) {
+      const nTs = now.getTime();
+      const msLeft = eTs - nTs;
+      const daysLeft = Math.floor(msLeft / 86400000);
+      if (nTs < sTs) return { ok: false, code: 'notstarted', daysLeft, msLeft };
+      if (nTs > eTs) return { ok: false, code: 'expired', daysLeft: Math.min(-1, daysLeft), msLeft };
+      return { ok: true, daysLeft, msLeft };
+    }
+  }
+  if (!member.end || !member.start) return { ok: false, code: 'nopackage', daysLeft: null, msLeft: null };
   const end = parseDateKey(member.end);
   const start = parseDateKey(member.start);
-  if (dayDiff(now, start) > 0) return { ok: false, code: 'notstarted', daysLeft: dayDiff(now, end) };
+  if (dayDiff(now, start) > 0) return { ok: false, code: 'notstarted', daysLeft: dayDiff(now, end), msLeft: null };
   const daysLeft = dayDiff(now, end);
-  if (daysLeft < 0) return { ok: false, code: 'expired', daysLeft };
-  return { ok: true, daysLeft };
+  if (daysLeft < 0) return { ok: false, code: 'expired', daysLeft, msLeft: null };
+  return { ok: true, daysLeft, msLeft: null };
 }
 
 function logDenied(raw, member, reasonCode, door, now) {
@@ -168,7 +180,7 @@ export function processScan(raw, { door = 'Kamera HP', now = new Date(), allowNa
   const visitNo = d.sessions.filter(
     (x) => x.memberId === member.id && monthKey(new Date(x.in)) === monthKey(now)
   ).length;
-  return { type: 'in', member, session, state, daysLeft: state.daysLeft, warn: state.daysLeft <= 7, visitNo };
+  return { type: 'in', member, session, state, daysLeft: state.daysLeft, msLeft: state.msLeft, warn: state.daysLeft <= 7, visitNo };
 }
 
 /** Tutup otomatis sesi yang lupa keluar. Mengembalikan jumlah sesi yang ditutup. */
@@ -248,25 +260,34 @@ export function planName(member) {
   return findPlan(member.planId)?.name ?? '—';
 }
 
-/** Perpanjang paket: jika masih aktif lanjut dari tanggal berakhir, jika tidak mulai hari ini. */
+/** Perpanjang paket: jika masih aktif lanjut tepat dari jam berakhirnya, jika tidak mulai detik ini (`days * 24 jam`). */
 export function extendMembership(member, plan, now = new Date()) {
   const today = dateKey(now);
-  let startKey;
   const state = membershipState(member, now);
-  if (member.end && state.ok) {
+  if (state.ok && member.endAt) {
+    const base = new Date(member.endAt);
+    const nextEnd = new Date(base.getTime() + plan.days * 86400000);
+    member.startAt ||= toLocalIso(parseDateKey(member.start || today));
+    member.start ||= dateKey(new Date(member.startAt));
+    member.endAt = toLocalIso(nextEnd);
+    member.end = dateKey(nextEnd);
+  } else if (state.ok && member.end) {
     const nextDay = new Date(parseDateKey(member.end));
     nextDay.setDate(nextDay.getDate() + 1);
-    startKey = dateKey(nextDay);
+    const end = parseDateKey(dateKey(nextDay));
+    end.setDate(end.getDate() + plan.days - 1);
+    member.end = dateKey(end);
   } else {
-    startKey = today;
+    const end = new Date(now.getTime() + plan.days * 86400000);
+    member.startAt = toLocalIso(now);
+    member.endAt = toLocalIso(end);
+    member.start = today;
+    member.end = dateKey(end);
   }
-  const end = parseDateKey(startKey);
-  end.setDate(end.getDate() + plan.days - 1);
-  if (!(member.end && state.ok)) member.start = startKey;
-  member.end = dateKey(end);
   member.planId = plan.id;
   if (member.status === 'inactive') member.status = 'active';
-  addAudit('Perpanjang paket', `${member.code} ${member.name} — ${plan.name} s.d. ${fmtDate(end)}`);
+  const endLabel = member.endAt ? `${fmtDate(new Date(member.endAt))} ${timeStr(new Date(member.endAt), false)}` : fmtDate(parseDateKey(member.end));
+  addAudit('Perpanjang paket', `${member.code} ${member.name} — ${plan.name} s.d. ${endLabel}`);
   save();
 }
 

@@ -1,7 +1,7 @@
 // Data demo (berlabel DEMO, bisa dihapus). Dipakai untuk mencoba laporan dan Excel sebelum data nyata ada.
 
 import { getDb, save, newMember, DEFAULT_PLANS } from './store.js';
-import { uid, randomToken, dateKey, addDays, startOfDay, atTime } from './util.js';
+import { uid, randomToken, dateKey, addDays, startOfDay, atTime, toLocalIso } from './util.js';
 
 // Pengacak deterministik agar hasil demo konsisten.
 function rng(seed) {
@@ -41,8 +41,8 @@ export function buildDemoData(settings, now = new Date(), createMemberFn = null)
   const members = specs.map((sp, i) => {
     const plan = DEFAULT_PLANS.find((p) => p.id === sp.plan);
     const start = addDays(today, -sp.startAgo);
-    const end = addDays(start, plan.days - 1);
     const created = atTime(start, '09:00');
+    const endAtDt = new Date(created.getTime() + plan.days * 86400000);
     const fields = {
       id: uid(),
       token: randomToken(20),
@@ -50,8 +50,10 @@ export function buildDemoData(settings, now = new Date(), createMemberFn = null)
       phone: '',
       gender: i % 2 ? 'Perempuan' : 'Laki-laki',
       planId: plan.id,
-      start: dateKey(start),
-      end: dateKey(end),
+      start: dateKey(created),
+      end: dateKey(endAtDt),
+      startAt: toLocalIso(created),
+      endAt: toLocalIso(endAtDt),
       status: sp.status ?? 'active',
       note: 'DATA DEMO',
       photo: null,

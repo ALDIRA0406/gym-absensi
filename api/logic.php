@@ -150,18 +150,53 @@ function day_diff_ymd(string $aYmd, string $bYmd): int {
   return (int)$a->diff($b)->format('%r%a');
 }
 
-function membership_state(array $member, string $todayYmd): array {
+function format_local_iso(?string $raw): ?string {
+  if ($raw === null) return null;
+  $s = trim($raw);
+  if ($s === '') return null;
+  $tz = new DateTimeZone('Asia/Jakarta');
+  if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $s)) {
+    $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $s, $tz);
+  } elseif (preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/', $s)) {
+    $dt = new DateTimeImmutable($s, $tz);
+  } else {
+    try {
+      $dt = (new DateTimeImmutable($s))->setTimezone($tz);
+    } catch (Throwable) {
+      return null;
+    }
+  }
+  return $dt ? $dt->format('Y-m-d\TH:i:sP') : null;
+}
+
+function membership_state(array $member, string $todayYmd, ?int $nowTs = null): array {
+  $nowTs ??= time();
+  if (!empty($member['start_at']) && !empty($member['end_at'])) {
+    $sTs = strtotime($member['start_at']);
+    $eTs = strtotime($member['end_at']);
+    if ($sTs !== false && $eTs !== false) {
+      $msLeft = ($eTs - $nowTs) * 1000;
+      $daysLeft = (int)floor(($eTs - $nowTs) / 86400);
+      if ($nowTs < $sTs) {
+        return ['ok' => false, 'code' => 'notstarted', 'daysLeft' => $daysLeft, 'msLeft' => $msLeft];
+      }
+      if ($nowTs > $eTs) {
+        return ['ok' => false, 'code' => 'expired', 'daysLeft' => min(-1, $daysLeft), 'msLeft' => $msLeft];
+      }
+      return ['ok' => true, 'daysLeft' => $daysLeft, 'msLeft' => $msLeft];
+    }
+  }
   if (empty($member['start_date']) || empty($member['end_date'])) {
-    return ['ok' => false, 'code' => 'nopackage', 'daysLeft' => null];
+    return ['ok' => false, 'code' => 'nopackage', 'daysLeft' => null, 'msLeft' => null];
   }
   if (day_diff_ymd($todayYmd, $member['start_date']) > 0) {
-    return ['ok' => false, 'code' => 'notstarted', 'daysLeft' => day_diff_ymd($todayYmd, $member['end_date'])];
+    return ['ok' => false, 'code' => 'notstarted', 'daysLeft' => day_diff_ymd($todayYmd, $member['end_date']), 'msLeft' => null];
   }
   $daysLeft = day_diff_ymd($todayYmd, $member['end_date']);
   if ($daysLeft < 0) {
-    return ['ok' => false, 'code' => 'expired', 'daysLeft' => $daysLeft];
+    return ['ok' => false, 'code' => 'expired', 'daysLeft' => $daysLeft, 'msLeft' => null];
   }
-  return ['ok' => true, 'daysLeft' => $daysLeft];
+  return ['ok' => true, 'daysLeft' => $daysLeft, 'msLeft' => null];
 }
 
 function log_denied(PDO $pdo, string $raw, ?string $memberId, string $reasonCode, string $door, int $nowTs): void {
@@ -248,14 +283,14 @@ function process_scan_server(PDO $pdo, string $raw, string $door, string $staffN
 
   $deny = function (string $code) use ($pdo, $raw, $member, $door, $nowTs, $todayYmd): array {
     log_denied($pdo, $raw, $member['id'], $code, $door, $nowTs);
-    return ['type' => 'denied', 'memberId' => $member['id'], 'reason' => DENY_REASONS[$code], 'code' => $code, 'state' => membership_state($member, $todayYmd)];
+    return ['type' => 'denied', 'memberId' => $member['id'], 'reason' => DENY_REASONS[$code], 'code' => $code, 'state' => membership_state($member, $todayYmd, $nowTs)];
   };
 
   if ($member['status'] === 'blacklist') return $deny('blacklist');
   if ($member['status'] === 'frozen') return $deny('frozen');
   if ($member['status'] === 'inactive') return $deny('inactive');
 
-  $state = membership_state($member, $todayYmd);
+  $state = membership_state($member, $todayYmd, $nowTs);
   if (!$state['ok']) return $deny($state['code']);
 
   $curMins = (int)date('G', $nowTs) * 60 + (int)date('i', $nowTs);
@@ -280,6 +315,7 @@ function process_scan_server(PDO $pdo, string $raw, string $door, string $staffN
     'sessionId' => $sesId,
     'inAt' => $nowIso,
     'daysLeft' => $state['daysLeft'],
+    'msLeft' => $state['msLeft'] ?? null,
     'warn' => $state['daysLeft'] <= 7,
     'visitNo' => $visitNo,
   ];
@@ -304,6 +340,8 @@ function build_snapshot(PDO $pdo, array $user): array {
     'planId' => $m['plan_id'],
     'start' => $m['start_date'],
     'end' => $m['end_date'],
+    'startAt' => $m['start_at'] ?? null,
+    'endAt' => $m['end_at'] ?? null,
     'status' => $m['status'],
     'note' => $m['note'],
     'photo' => $m['photo'],

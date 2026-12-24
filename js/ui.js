@@ -1,6 +1,6 @@
 // Helper tampilan: toast, dialog, QR SVG, avatar, chip status, bunyi.
 
-import { esc, initials, dayDiff, parseDateKey, fmtDate } from './util.js';
+import { esc, initials, dayDiff, parseDateKey, fmtDate, fmtDateTimeShort, fmtRemMs } from './util.js';
 import { findPlan } from './store.js';
 import { membershipState } from './attendance.js';
 
@@ -132,8 +132,14 @@ export function statusChip(member, now = new Date()) {
   if (member.status === 'inactive') return `<span class="chip">${STATUS_TEXT.inactive}</span>`;
   const st = membershipState(member, now);
   if (!st.ok) {
+    if (st.code === 'expired' && st.msLeft != null && st.msLeft > -86400000) {
+      return `<span class="chip bad">Lewat ${fmtRemMs(-st.msLeft)}</span>`;
+    }
     const t = { nopackage: 'Tanpa paket', notstarted: 'Belum mulai', expired: 'Paket berakhir' }[st.code];
     return `<span class="chip bad">${t}</span>`;
+  }
+  if (st.msLeft != null && st.msLeft < 86400000) {
+    return `<span class="chip warn">Sisa ${fmtRemMs(st.msLeft)}</span>`;
   }
   if (st.daysLeft <= 7) {
     return `<span class="chip warn">${st.daysLeft === 0 ? 'Berakhir hari ini' : `Berakhir ${st.daysLeft} hari lagi`}</span>`;
@@ -146,6 +152,15 @@ export function planLabel(member) {
 }
 
 export function expiryText(member, now = new Date()) {
+  if (member.endAt) {
+    const dt = new Date(member.endAt);
+    if (!isNaN(dt.getTime())) {
+      const ms = dt.getTime() - now.getTime();
+      const when = fmtDateTimeShort(dt);
+      if (ms < 0) return `${when} (lewat ${fmtRemMs(-ms)})`;
+      return `${when} (sisa ${fmtRemMs(ms)})`;
+    }
+  }
   if (!member.end) return '—';
   const left = dayDiff(now, parseDateKey(member.end));
   const when = fmtDate(parseDateKey(member.end));

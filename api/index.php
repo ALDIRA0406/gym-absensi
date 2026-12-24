@@ -189,6 +189,22 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $planId = ($body['planId'] ?? null) ? (string)$body['planId'] : null;
     $start = ($body['start'] ?? null) ? (string)$body['start'] : null;
     $end = ($body['end'] ?? null) ? (string)$body['end'] : null;
+    $startAtRaw = ($body['startAt'] ?? null) ? (string)$body['startAt'] : null;
+    $endAtRaw = ($body['endAt'] ?? null) ? (string)$body['endAt'] : null;
+    $startAt = null;
+    $endAt = null;
+    if ($startAtRaw !== null || $endAtRaw !== null) {
+      if ($startAtRaw === null || $endAtRaw === null) {
+        throw new HttpException(400, 'Isi waktu mulai dan berakhir, atau kosongkan keduanya.');
+      }
+      $startAt = format_local_iso($startAtRaw);
+      $endAt = format_local_iso($endAtRaw);
+      if ($startAt === null || $endAt === null || strtotime($endAt) < strtotime($startAt)) {
+        throw new HttpException(400, 'Waktu berakhir tidak boleh sebelum waktu mulai.');
+      }
+      $start = substr($startAt, 0, 10);
+      $end = substr($endAt, 0, 10);
+    }
     $note = substr(trim((string)($body['note'] ?? '')), 0, 1000);
     $photo = $body['photo'] ?? null;
     if ($photo === '') $photo = null;
@@ -212,16 +228,16 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
         $ex = $st->fetch();
         if (!$ex) throw new HttpException(404, 'Member tidak ditemukan.');
         $finalPhoto = $clearPhoto ? null : (array_key_exists('photo', $body) && $photo !== null ? $photo : $ex['photo']);
-        $pdo->prepare('UPDATE members SET name=?, phone=?, gender=?, plan_id=?, start_date=?, end_date=?, status=?, note=?, photo=? WHERE id=?')
-            ->execute([$name, $phone, $gender, $planId, $start, $end, $status, $note, $finalPhoto, $id]);
+        $pdo->prepare('UPDATE members SET name=?, phone=?, gender=?, plan_id=?, start_date=?, end_date=?, start_at=?, end_at=?, status=?, note=?, photo=? WHERE id=?')
+            ->execute([$name, $phone, $gender, $planId, $start, $end, $startAt, $endAt, $status, $note, $finalPhoto, $id]);
         add_audit($pdo, $user['name'], 'Ubah member', $ex['code'] . ' ' . $name);
         $savedId = $id;
       } else {
         $savedId = uuid_v4();
         $code = next_member_code($pdo);
         $token = random_qr_token(20);
-        $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
-            ->execute([$savedId, $code, $token, $name, $phone, $gender, $planId, $start, $end, $status, $note, $clearPhoto ? null : $photo, now_iso()]);
+        $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, start_at, end_at, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
+            ->execute([$savedId, $code, $token, $name, $phone, $gender, $planId, $start, $end, $startAt, $endAt, $status, $note, $clearPhoto ? null : $photo, now_iso()]);
         $auditDetail = $code . ' ' . $name;
         if (!empty($body['recordPayment'])) {
           $pName = 'Keanggotaan';
@@ -263,22 +279,35 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       $p = $stP->fetch();
       if (!$p) throw new HttpException(404, 'Paket tidak ditemukan.');
 
-      $today = date('Y-m-d');
-      $state = membership_state($m, $today);
+      $nowTs = time();
+      $today = date('Y-m-d', $nowTs);
+      $state = membership_state($m, $today, $nowTs);
       $tz = new DateTimeZone('Asia/Jakarta');
-      if ($state['ok'] && !empty($m['end_date'])) {
+      if ($state['ok'] && !empty($m['end_at'])) {
+        $newStartAt = !empty($m['start_at']) ? (string)$m['start_at'] : ($m['start_date'] . 'T00:00:00+07:00');
+        $newEndTs = strtotime((string)$m['end_at']) + (int)$p['days'] * 86400;
+        $newEndAt = date('c', $newEndTs);
+        $newStart = substr($newStartAt, 0, 10);
+        $newEnd = date('Y-m-d', $newEndTs);
+      } elseif ($state['ok'] && !empty($m['end_date'])) {
         $startDt = DateTimeImmutable::createFromFormat('Y-m-d', $m['end_date'], $tz)->modify('+1 day');
         $newStart = $m['start_date'];
+        $newEnd = $startDt->modify('+' . ((int)$p['days'] - 1) . ' days')->format('Y-m-d');
+        $newStartAt = null;
+        $newEndAt = null;
       } else {
-        $startDt = DateTimeImmutable::createFromFormat('Y-m-d', $today, $tz);
-        $newStart = $today;
+        $newStartAt = now_iso();
+        $newEndTs = $nowTs + (int)$p['days'] * 86400;
+        $newEndAt = date('c', $newEndTs);
+        $newStart = substr($newStartAt, 0, 10);
+        $newEnd = date('Y-m-d', $newEndTs);
       }
-      $newEnd = $startDt->modify('+' . ((int)$p['days'] - 1) . ' days')->format('Y-m-d');
       $newStatus = $m['status'] === 'inactive' ? 'active' : $m['status'];
 
-      $pdo->prepare('UPDATE members SET plan_id = ?, start_date = ?, end_date = ?, status = ? WHERE id = ?')
-          ->execute([$p['id'], $newStart, $newEnd, $newStatus, $m['id']]);
-      $auditDetail = "{$m['code']} {$m['name']} — {$p['name']} s.d. " . date('d/m/Y', strtotime($newEnd));
+      $pdo->prepare('UPDATE members SET plan_id = ?, start_date = ?, end_date = ?, start_at = ?, end_at = ?, status = ? WHERE id = ?')
+          ->execute([$p['id'], $newStart, $newEnd, $newStartAt, $newEndAt, $newStatus, $m['id']]);
+      $endLabel = $newEndAt ? date('d/m/Y H:i', strtotime($newEndAt)) : date('d/m/Y', strtotime($newEnd));
+      $auditDetail = "{$m['code']} {$m['name']} — {$p['name']} s.d. $endLabel";
       if (!empty($body['recordPayment'])) {
         $amt = max(0, (int)($body['amount'] ?? ($p['price'] ?? 0)));
         $payMethod = (string)($body['method'] ?? 'Tunai');
@@ -289,7 +318,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       add_audit($pdo, $user['name'], 'Perpanjang paket', $auditDetail);
       bump_rev($pdo);
       $pdo->commit();
-      return ['end' => $newEnd, 'data' => build_snapshot($pdo, $user)];
+      return ['end' => $newEnd, 'endAt' => $newEndAt, 'data' => build_snapshot($pdo, $user)];
     } catch (Throwable $e) {
       if ($pdo->inTransaction()) $pdo->rollBack();
       throw $e;
@@ -553,12 +582,13 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     if (!is_array($members) || !count($members)) throw new HttpException(400, 'Payload demo kosong.');
     $pdo->beginTransaction();
     try {
-      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)');
+      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, start_at, end_at, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)');
       foreach ($members as $m) {
         $code = next_member_code($pdo);
         $insM->execute([
           (string)$m['id'], $code, (string)$m['token'], (string)$m['name'], (string)($m['phone'] ?? ''),
           (string)($m['gender'] ?? ''), $m['planId'] ?? null, $m['start'] ?? null, $m['end'] ?? null,
+          $m['startAt'] ?? null, $m['endAt'] ?? null,
           (string)($m['status'] ?? 'active'), (string)($m['note'] ?? 'DATA DEMO'), null, (string)$m['createdAt'],
         ]);
       }
@@ -620,13 +650,14 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
               now_iso(),
             ]);
       }
-      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, start_at, end_at, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
       $maxSeq = (int)($snap['seq'] ?? 0);
       foreach ($snap['members'] as $m) {
         if (preg_match('/(\d+)$/', (string)($m['code'] ?? ''), $mm)) $maxSeq = max($maxSeq, (int)$mm[1]);
         $insM->execute([
           (string)$m['id'], (string)$m['code'], (string)$m['token'], (string)$m['name'], (string)($m['phone'] ?? ''),
           (string)($m['gender'] ?? ''), $m['planId'] ?? null, $m['start'] ?? null, $m['end'] ?? null,
+          $m['startAt'] ?? null, $m['endAt'] ?? null,
           (string)($m['status'] ?? 'active'), (string)($m['note'] ?? ''), $m['photo'] ?? null, (string)($m['createdAt'] ?? now_iso()), !empty($m['demo']) ? 1 : 0,
         ]);
       }

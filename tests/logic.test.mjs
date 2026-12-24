@@ -95,6 +95,27 @@ t('jam buka lewat tengah malam & 24 jam (00:00 / 23:59)', () => {
   assert.equal(att.isWithinOpenHours(23 * 60 + 59, '00:00', '23:59'), true);
   assert.equal(att.isWithinOpenHours(2 * 60, '00:00', '00:00'), true);
 });
+t('masa aktif paket 24 jam presisi mengikuti jam daftar', () => {
+  const m24 = mk('Harian 24j', {
+    planId: 'p-harian',
+    start: '2026-12-24',
+    end: '2026-12-25',
+    startAt: U.toLocalIso(at(19, 24, 0, 24)),
+    endAt: U.toLocalIso(at(19, 24, 0, 25)),
+  });
+  // Pukul 00:06 tanggal 25 (< 24 jam dari daftar) MASIH AKTIF!
+  const stMidnight = att.membershipState(m24, at(0, 6, 0, 25));
+  assert.equal(stMidnight.ok, true);
+  assert.ok(stMidnight.msLeft > 19 * 3600000);
+  // Pukul 19:25 tanggal 25 (> 24 jam dari daftar) BARU HABIS!
+  const stAfter24 = att.membershipState(m24, at(19, 25, 0, 25));
+  assert.equal(stAfter24.ok, false);
+  assert.equal(stAfter24.code, 'expired');
+  // Perpanjang saat masih aktif (pukul 10:00 tgl 25) lanjut dari 19:24 tgl 25 -> 19:24 tgl 26
+  att.extendMembership(m24, getDb().plans.find((p) => p.id === 'p-harian'), at(10, 0, 0, 25));
+  assert.equal(m24.end, '2026-12-26');
+  assert.equal(U.timeStr(new Date(m24.endAt), false), '19:24');
+});
 t('tutup otomatis saat jam tutup & ditandai auto', () => {
   assert.equal(att.autoCloseStale(at(21, 59)), 0);
   const n = att.autoCloseStale(at(22, 1));

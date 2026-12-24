@@ -446,6 +446,13 @@ export async function buildWorkbook(year, now = new Date()) {
   jr.getColumn(1).font = { bold: true };
 
   // ---------- Member ----------
+  const utcDt = (iso, fallbackYmd) => {
+    if (iso) {
+      const d = new Date(iso);
+      if (!isNaN(d.getTime())) return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()));
+    }
+    return fallbackYmd ? utcDate(parseDateKey(fallbackYmd)) : null;
+  };
   const mb = wb.addWorksheet('Member');
   defineCols(mb, [
     { h: 'Kode Member', k: 'a', w: 13 },
@@ -453,8 +460,8 @@ export async function buildWorkbook(year, now = new Date()) {
     { h: 'No. HP', k: 'c', w: 16 },
     { h: 'Gender', k: 'd', w: 10 },
     { h: 'Paket', k: 'e', w: 14 },
-    { h: 'Mulai', k: 'f', w: 12, fmt: FMT.date },
-    { h: 'Berakhir', k: 'g', w: 12, fmt: FMT.date },
+    { h: 'Mulai', k: 'f', w: 17, fmt: 'dd/mm/yyyy hh:mm' },
+    { h: 'Berakhir', k: 'g', w: 17, fmt: 'dd/mm/yyyy hh:mm' },
     { h: 'Sisa Hari', k: 'h', w: 10, fmt: FMT.int },
     { h: 'Status', k: 'i', w: 11 },
     { h: 'Terdaftar', k: 'j', w: 12, fmt: FMT.date },
@@ -462,11 +469,12 @@ export async function buildWorkbook(year, now = new Date()) {
   ]);
   r = 2;
   for (const m of db.members) {
+    const endDateRef = m.endAt ? new Date(m.endAt) : (m.end ? parseDateKey(m.end) : null);
     mb.addRow({
       a: m.code, b: `${m.demo ? '[DEMO] ' : ''}${m.name}`, c: m.phone, d: m.gender,
       e: findPlan(m.planId)?.name ?? '—',
-      f: m.start ? utcDate(parseDateKey(m.start)) : null, g: m.end ? utcDate(parseDateKey(m.end)) : null,
-      h: m.end ? { formula: `IF(G${r}="","",G${r}-TODAY())`, result: Math.round((parseDateKey(m.end) - today) / 86400000) } : null,
+      f: utcDt(m.startAt, m.start), g: utcDt(m.endAt, m.end),
+      h: endDateRef ? { formula: `IF(G${r}="","",INT(G${r})-TODAY())`, result: Math.floor((endDateRef - today) / 86400000) } : null,
       i: STATUS[m.status] ?? m.status, j: utcDate(new Date(m.createdAt)), k: m.note,
     });
     r++;

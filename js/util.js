@@ -88,6 +88,36 @@ export const atTime = (d, hhmm) => {
 export const rupiah = (n) =>
   n == null || n === '' ? '—' : 'Rp ' + Number(n).toLocaleString('id-ID');
 
+export const fmtDateTimeShort = (d) => `${fmtDate(d)} ${timeStr(d, false)}`;
+
+/** Format Date ke ISO lokal lengkap dengan offset zona waktu perangkat (mis. +07:00). */
+export function toLocalIso(d) {
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  const abs = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+/** Gabungkan YYYY-MM-DD dan HH:mm menjadi Date lokal. */
+export function parseLocalDateTime(ymd, hhmm = '00:00') {
+  const [y, m, d] = String(ymd).split('-').map(Number);
+  const [h, min] = String(hhmm || '00:00').split(':').map(Number);
+  return new Date(y, m - 1, d, h || 0, min || 0, 0, 0);
+}
+
+/** Sisa/lewat waktu yang ramah dibaca dalam hari, jam, atau menit. */
+export function fmtRemMs(ms) {
+  const abs = Math.max(0, Math.round(Math.abs(ms) / 60000));
+  if (abs < 1) return 'kurang dari 1 menit';
+  if (abs < 60) return `${abs} menit`;
+  const hours = Math.floor(abs / 60);
+  const mins = abs % 60;
+  if (hours < 24) return mins ? `${hours} jam ${mins} menit` : `${hours} jam`;
+  const days = Math.floor(hours / 24);
+  const remH = hours % 24;
+  return remH ? `${days} hari ${remH} jam` : `${days} hari`;
+}
+
 /** Format nomor HP Indonesia ke format internasional WhatsApp (628...). */
 export function waPhone(phone) {
   let d = String(phone ?? '').replace(/\D+/g, '');

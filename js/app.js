@@ -12,7 +12,7 @@ import {
 } from './store.js';
 import {
   esc, DAYS, MONTHS, fmtDate, fmtDateLong, timeStr, fmtDur, dateKey, parseDateKey, addDays, startOfDay, pad,
-  dayDiff, fmtDateTime, rupiah, initials, waPhone,
+  dayDiff, fmtDateTime, fmtDateTimeShort, toLocalIso, parseLocalDateTime, fmtRemMs, rupiah, initials, waPhone,
 } from './util.js';
 import {
   processScan, autoCloseStale, openSessions, manualCheckout, sessionDuration, OUT_LABEL, extendMembership,
@@ -561,6 +561,10 @@ function viewCheckin() {
     const now = new Date();
     if (res.type === 'in') {
       const left = res.daysLeft;
+      const msLeft = res.msLeft ?? membershipState(m, now).msLeft;
+      const warnText = msLeft != null && msLeft < 86400000
+        ? `sisa ${fmtRemMs(msLeft)}`
+        : left === 0 ? 'hari ini' : `dalam ${left} hari`;
       resultEl.className = 'result in';
       resultEl.innerHTML = `
         <div class="big">MASUK</div>
@@ -568,10 +572,10 @@ function viewCheckin() {
         <dl>
           <dt>Waktu masuk</dt><dd>${timeStr(new Date(res.session.in))} · ${fmtDateLong(new Date(res.session.in))}</dd>
           <dt>Paket</dt><dd>${esc(planLabel(m))}</dd>
-          <dt>Berlaku sampai</dt><dd>${fmtDate(parseDateKey(m.end))} (sisa ${left} hari)</dd>
+          <dt>Berlaku sampai</dt><dd>${esc(expiryText(m, now))}</dd>
           <dt>Kunjungan bulan ini</dt><dd>ke-${res.visitNo}</dd>
         </dl>
-        ${res.warn ? `<div class="notice warn">Paket berakhir ${left === 0 ? 'hari ini' : `dalam ${left} hari`}. Ingatkan member untuk perpanjang.</div>` : ''}`;
+        ${res.warn ? `<div class="notice warn">Paket berakhir ${esc(warnText)}. Ingatkan member untuk perpanjang.</div>` : ''}`;
     } else if (res.type === 'out') {
       const inAt = new Date(res.session.in);
       resultEl.className = 'result out';
@@ -898,8 +902,20 @@ function viewPresence() {
 
 /* ============================== Member ============================== */
 
+function normHhmm(raw) {
+  let s = String(raw ?? '').trim().replace('.', ':');
+  if (/^\d{4}$/.test(s)) s = `${s.slice(0, 2)}:${s.slice(2)}`;
+  if (/^\d:\d{2}$/.test(s)) s = `0${s}`;
+  return s;
+}
+
 function memberFormHtml(m = {}) {
   const d = getDb();
+  const nowHm = timeStr(new Date(), false);
+  const sDate = m.startAt ? dateKey(new Date(m.startAt)) : (m.start ?? '');
+  const sTime = m.startAt ? timeStr(new Date(m.startAt), false) : (m.start ? '00:00' : nowHm);
+  const eDate = m.endAt ? dateKey(new Date(m.endAt)) : (m.end ?? '');
+  const eTime = m.endAt ? timeStr(new Date(m.endAt), false) : (m.end ? '23:59' : nowHm);
   return `
     <h2>${m.id ? 'Ubah data member' : 'Member baru'}</h2>
     <div class="notice warn" id="dup-warn" hidden></div>
@@ -909,8 +925,19 @@ function memberFormHtml(m = {}) {
       <label class="field">Jenis kelamin<select name="gender"><option value="">—</option>${['Laki-laki', 'Perempuan'].map((g) => `<option ${m.gender === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
       <label class="field">Status<select name="status">${[['active', 'Aktif'], ['frozen', 'Cuti'], ['inactive', 'Nonaktif'], ['blacklist', 'Blacklist']].map(([v, l]) => `<option value="${v}" ${(m.status ?? 'active') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field">Paket<select name="planId" id="f-plan"><option value="">Belum ada paket</option>${d.plans.map((p) => `<option value="${p.id}" ${m.planId === p.id ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
-      <label class="field">Mulai<input name="start" id="f-start" type="date" value="${m.start ?? ''}" ></label>
-      <label class="field">Berakhir<input name="end" id="f-end" type="date" value="${m.end ?? ''}"><span class="hint">Terisi otomatis dari paket, bisa diubah.</span></label>
+      <label class="field">Mulai (tanggal &amp; jam WIB)
+        <div class="row" style="gap:6px;flex-wrap:nowrap">
+          <input name="start" id="f-start" type="date" value="${esc(sDate)}" style="flex:1;min-width:0">
+          <input name="startTime" id="f-start-time" type="text" value="${esc(sTime)}" maxlength="5" inputmode="numeric" placeholder="HH:mm" aria-label="Jam mulai (24 jam)" style="width:88px;flex:none">
+        </div>
+      </label>
+      <label class="field">Berakhir (tanggal &amp; jam WIB)
+        <div class="row" style="gap:6px;flex-wrap:nowrap">
+          <input name="end" id="f-end" type="date" value="${esc(eDate)}" style="flex:1;min-width:0">
+          <input name="endTime" id="f-end-time" type="text" value="${esc(eTime)}" maxlength="5" inputmode="numeric" placeholder="HH:mm" aria-label="Jam berakhir (24 jam)" style="width:88px;flex:none">
+        </div>
+        <span class="hint">Otomatis 24 jam/hari sesuai jam mulai daftar (bisa diubah).</span>
+      </label>
       <label class="field">Foto<input name="photo" type="file" accept="image/*"><span class="hint">Foto tampil besar saat check-in untuk mencegah titip kartu.</span></label>
     </div>
     ${m.photo ? `<div class="photo-cur"><img class="avatar sm" src="${m.photo}" alt=""><label class="check-inline"><input type="checkbox" name="clearPhoto" value="1"><span>Hapus foto saat ini</span></label></div>` : ''}
@@ -928,7 +955,8 @@ function memberFormHtml(m = {}) {
 }
 
 function bindMemberForm(form, existingId = null) {
-  const plan = $('#f-plan', form), start = $('#f-start', form), end = $('#f-end', form);
+  const plan = $('#f-plan', form), start = $('#f-start', form), startTime = $('#f-start-time', form);
+  const end = $('#f-end', form), endTime = $('#f-end-time', form);
   const nameIn = $('[name=name]', form), phoneIn = $('[name=phone]', form), dupWarn = $('#dup-warn', form);
   const recPay = $('#f-rec-pay', form), payAmt = $('#f-pay-amt', form), payFields = $('#f-pay-fields', form), payNoteWrap = $('#f-pay-note-wrap', form);
   let endTouched = !!end.value;
@@ -968,10 +996,22 @@ function bindMemberForm(form, existingId = null) {
   }
 
   end.addEventListener('input', () => (endTouched = true));
+  endTime.addEventListener('input', () => (endTouched = true));
   const recompute = () => {
     const p = findPlan(plan.value);
-    if (p && !start.value) start.value = dateKey(new Date());
-    if (p && start.value && !endTouched) end.value = dateKey(addDays(parseDateKey(start.value), p.days - 1));
+    const now = new Date();
+    if (p && !start.value) {
+      start.value = dateKey(now);
+      if (!normHhmm(startTime.value)) startTime.value = timeStr(now, false);
+    }
+    if (p && start.value && !endTouched) {
+      const hm = normHhmm(startTime.value);
+      const useHm = /^([01]\d|2[0-3]):[0-5]\d$/.test(hm) ? hm : timeStr(now, false);
+      const startDt = parseLocalDateTime(start.value, useHm);
+      const endDt = new Date(startDt.getTime() + p.days * 86400000);
+      end.value = dateKey(endDt);
+      endTime.value = timeStr(endDt, false);
+    }
     if (recPay && payAmt && p) {
       payAmt.value = p.price ?? 0;
       if (!payTouched) recPay.checked = (p.price ?? 0) > 0;
@@ -983,24 +1023,41 @@ function bindMemberForm(form, existingId = null) {
   };
   plan.addEventListener('change', () => { endTouched = false; recompute(); });
   start.addEventListener('change', recompute);
+  startTime.addEventListener('input', recompute);
 }
 
 async function saveMemberFromForm(fd, existing) {
   const name = String(fd.get('name')).trim();
   if (!name) throw new Error('Nama wajib diisi.');
   const clearPhoto = fd.get('clearPhoto') === '1';
+  const startDate = String(fd.get('start') || '').trim() || null;
+  const endDate = String(fd.get('end') || '').trim() || null;
+  if ((startDate && !endDate) || (!startDate && endDate)) throw new Error('Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
+  let startAt = null, endAt = null;
+  if (startDate && endDate) {
+    const sHm = normHhmm(fd.get('startTime') || '00:00');
+    const eHm = normHhmm(fd.get('endTime') || '23:59');
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sHm) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(eHm)) {
+      throw new Error('Format jam mulai/berakhir harus 24 jam (HH:mm), contoh 19:30.');
+    }
+    const startDt = parseLocalDateTime(startDate, sHm);
+    const endDt = parseLocalDateTime(endDate, eHm);
+    if (endDt < startDt) throw new Error('Waktu berakhir tidak boleh sebelum waktu mulai.');
+    startAt = toLocalIso(startDt);
+    endAt = toLocalIso(endDt);
+  }
   const fields = {
     name,
     phone: String(fd.get('phone') || '').trim(),
     gender: String(fd.get('gender') || ''),
     status: String(fd.get('status') || 'active'),
     planId: String(fd.get('planId') || '') || null,
-    start: String(fd.get('start') || '') || null,
-    end: String(fd.get('end') || '') || null,
+    start: startDate,
+    end: endDate,
+    startAt,
+    endAt,
     note: String(fd.get('note') || '').trim(),
   };
-  if (fields.start && fields.end && fields.end < fields.start) throw new Error('Tanggal berakhir tidak boleh sebelum tanggal mulai.');
-  if ((fields.start && !fields.end) || (!fields.start && fields.end)) throw new Error('Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
   const file = fd.get('photo');
   if (clearPhoto) fields.clearPhoto = true;
   else if (file && file.size) fields.photo = await resizePhoto(file);
@@ -1081,7 +1138,7 @@ function viewMembers() {
       .map((m) => {
         const last = daysSinceLastVisit(m.id, now);
         return `<tr class="row-link" tabindex="0" data-id="${m.id}"><td><div class="row" style="flex-wrap:nowrap">${avatar(m, 'sm')}<b>${esc(m.name)}</b></div></td><td>${esc(m.code)}</td><td>${esc(planLabel(m))}</td>
-          <td>${m.end ? fmtDate(parseDateKey(m.end)) : '—'}</td>
+          <td>${m.endAt ? esc(fmtDateTimeShort(new Date(m.endAt))) : (m.end ? fmtDate(parseDateKey(m.end)) : '—')}</td>
           <td>${statusChip(m, now)} ${insideIds.has(m.id) ? '<span class="chip inv">Di dalam</span>' : ''}</td>
           <td>${last == null ? '<span class="muted">Belum pernah</span>' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</td></tr>`;
       })
@@ -1137,7 +1194,7 @@ function viewMember(id) {
           <div class="card-id">
             <header style="display:flex;align-items:center;gap:8px"><img src="img/icon-180.png?v=13" alt="" width="24" height="24" decoding="async" style="border-radius:4px;flex:none"><span>${esc(d.settings.gymName)}</span></header>
             <div class="body">
-              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : ''}</div></div></div>
+              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.endAt ? ` · s.d. ${esc(fmtDateTimeShort(new Date(m.endAt)))}` : (m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : '')}</div></div></div>
               <div class="qr">${qrSvg(qrPayload(m))}</div>
               <div class="code">${esc(m.code)}</div>
             </div>
@@ -1156,9 +1213,9 @@ function viewMember(id) {
           <dl class="defs">
             <dt class="muted">Status</dt><dd style="margin:0">${statusChip(m, now)} ${inside ? `<span class="chip inv">Di dalam sejak ${timeStr(new Date(inside.in), false)}</span>` : ''}</dd>
             <dt class="muted">Paket</dt><dd style="margin:0">${esc(planLabel(m))}</dd>
-            <dt class="muted">Masa aktif</dt><dd style="margin:0">${m.start ? fmtDate(parseDateKey(m.start)) : '—'} s.d. ${esc(expiryText(m, now))}</dd>
+            <dt class="muted">Masa aktif</dt><dd style="margin:0">${m.startAt ? esc(fmtDateTimeShort(new Date(m.startAt))) : (m.start ? fmtDate(parseDateKey(m.start)) : '—')} s.d. ${esc(expiryText(m, now))}</dd>
             <dt class="muted">No. HP</dt><dd style="margin:0">${esc(m.phone || '—')}</dd>
-            <dt class="muted">Terdaftar</dt><dd style="margin:0">${fmtDate(new Date(m.createdAt))}</dd>
+            <dt class="muted">Terdaftar</dt><dd style="margin:0">${fmtDateTimeShort(new Date(m.createdAt))}</dd>
             <dt class="muted">Total bayar</dt><dd style="margin:0">${pays.length ? `${rupiah(totalPaid)} (${pays.length} transaksi)` : '—'}</dd>
             <dt class="muted">Catatan</dt><dd style="margin:0">${esc(m.note || '—')}</dd>
           </dl>
@@ -1288,7 +1345,7 @@ function viewMember(id) {
     const initPrice = selPlan?.price ?? 0;
     const dlg = openDialog(
       `<h2>Perpanjang paket ${esc(m.name)}</h2>
-       <p class="muted">Jika paket masih aktif, masa baru dihitung mulai sehari setelah tanggal berakhir. Jika sudah berakhir, dihitung mulai hari ini.</p>
+       <p class="muted">Jika paket masih aktif, masa baru dilanjutkan tepat dari jam berakhir sebelumnya. Jika sudah berakhir, dihitung 24 jam/hari mulai detik ini.</p>
        <label class="field">Pilih paket<select name="planId" id="ext-plan" required>${d.plans.map((p) => `<option value="${p.id}" ${p.id === m.planId ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
        <div class="pay-box">
          <label class="check-inline"><input type="checkbox" name="recordPayment" id="ext-rec" value="1" ${initPrice > 0 ? 'checked' : ''}><span>Catat pembayaran perpanjangan</span></label>
@@ -1306,16 +1363,17 @@ function viewMember(id) {
         const amount = Math.max(0, Number(fd.get('amount') || 0));
         const method = String(fd.get('method') || 'Tunai');
         const payNote = String(fd.get('payNote') || '').trim();
-        let endYmd;
+        let endVal;
         if (STORAGE_MODE.online) {
-          endYmd = await extendMemberRemote(m.id, p.id, recordPayment ? { recordPayment: true, amount, method, payNote } : null);
+          endVal = await extendMemberRemote(m.id, p.id, recordPayment ? { recordPayment: true, amount, method, payNote } : null);
         } else {
           extendMembership(m, p);
           if (recordPayment) recordPaymentLocal({ memberId: m.id, planId: p.id, planName: p.name, amount, method, kind: 'extend', note: payNote });
-          endYmd = m.end;
+          endVal = m.endAt || m.end;
         }
         close();
-        toast(`Paket diperpanjang sampai ${fmtDate(parseDateKey(endYmd))}.`);
+        const endStr = String(endVal || '').includes('T') ? fmtDateTimeShort(new Date(endVal)) : fmtDate(parseDateKey(endVal));
+        toast(`Paket diperpanjang sampai ${endStr}.`);
         route();
       }
     );
