@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Absensi Gym</title>
+  <meta name="description" content="Absensi member gym dengan QR lewat kamera HP, rekap harian, mingguan, bulanan, tahunan, dan ekspor Excel.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23b23f17'/%3E%3Cpath d='M7 12h3v8H7zM22 12h3v8h-3zM11 14h10v4H11z' fill='%23fff'/%3E%3C/svg%3E">
+  <script>
+    // Terapkan tema tersimpan sebelum render agar tidak berkedip.
+    try {
+      var s = JSON.parse(localStorage.getItem('gymabsensi.v1') || '{}');
+      var t = (s.settings && s.settings.theme) || localStorage.getItem('gymabsensi.theme') || 'light';
+      document.documentElement.setAttribute('data-theme', t);
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="css/app.css">
+  <link rel="preload" href="vendor/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
+      <div class="brand">
+        <strong id="brand-name">Absensi Gym</strong>
+        <span>Absensi QR lewat kamera</span>
+      </div>
+      <nav class="nav" id="nav"></nav>
+      <div class="sidebar-foot">
+        <button class="btn small" id="theme-btn" type="button">Tema gelap</button>
+        <span id="staff-note"></span>
+      </div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="btn menu-btn" id="menu-btn" type="button" aria-expanded="false" aria-controls="sidebar">Menu</button>
+        <div class="storage-note" id="storage-note"></div>
+        <div class="spacer"></div>
+        <div class="clock" id="clock" aria-live="off"></div>
+      </header>
+      <main class="page" id="view" tabindex="-1"></main>
+    </div>
+  </div>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="dlg"></dialog>
+  <script src="vendor/qrcode.js"></script>
+  <script type="module" src="js/app.js"></script>
+  <noscript>Aplikasi ini membutuhkan JavaScript.</noscript>
+</body>
+</html>

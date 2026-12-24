@@ -1,0 +1,920 @@
+// Aplikasi utama: router dan halaman-halaman.
+
+import {
+  getDb, save, load, onChange, newMember, findMemberById, findPlan, addAudit, replaceAll, resetAll, removeDemo, STORAGE_MODE,
+} from './store.js';
+import {
+  esc, DAYS, MONTHS, fmtDate, fmtDateLong, timeStr, fmtDur, dateKey, parseDateKey, addDays, startOfDay, pad,
+  dayDiff, fmtDateTime, rupiah, initials,
+} from './util.js';
+import {
+  processScan, autoCloseStale, openSessions, manualCheckout, sessionDuration, OUT_LABEL, extendMembership,
+  membershipState, REASONS, openSessionOf,
+} from './attendance.js';
+import {
+  periodRange, sessionsIn, deniedIn, summarize, distribution, distributionQuestion, memberRecap, daysSinceLastVisit,
+  countableDuration,
+} from './report.js';
+import { seedDemo, hasDemo } from './demo.js';
+import { downloadExcel } from './excel.js';
+import { startScan, stopScan, listCameras, cameraSupport, explainCameraError, isScanning } from './scan.js';
+import {
+  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
+} from './ui.js';
+
+let view = $('#view');
+let leave = null; // dibersihkan saat pindah halaman
+
+/* ============================== Router ============================== */
+
+const NAV = [
+  { group: 'Harian', items: [
+    { id: 'checkin', label: 'Check-in' },
+    { id: 'presence', label: 'Sedang di dalam', count: true },
+  ] },
+  { group: 'Member', items: [{ id: 'members', label: 'Daftar member' }] },
+  { group: 'Laporan', items: [
+    { id: 'reports', label: 'Laporan dan Excel' },
+    { id: 'history', label: 'Riwayat keluar-masuk' },
+  ] },
+  { group: 'Sistem', items: [{ id: 'settings', label: 'Pengaturan' }] },
+];
+
+const VIEWS = {
+  checkin: viewCheckin,
+  presence: viewPresence,
+  members: viewMembers,
+  member: viewMember,
+  history: viewHistory,
+  reports: viewReports,
+  settings: viewSettings,
+};
+const TITLES = {
+  checkin: 'Check-in', presence: 'Sedang di dalam', members: 'Daftar member', member: 'Profil member',
+  history: 'Riwayat keluar-masuk', reports: 'Laporan dan Excel', settings: 'Pengaturan',
+};
+
+function parseHash() {
+  const [, name = 'checkin', arg] = location.hash.split('/');
+  return { name: VIEWS[name] ? name : 'checkin', arg };
+}
+
+async function route() {
+  if (leave) { try { await leave(); } catch { /* abaikan */ } leave = null; }
+  const { name, arg } = parseHash();
+  document.title = `${TITLES[name]} · ${getDb().settings.gymName}`;
+  renderNav(name === 'member' ? 'members' : name);
+  document.body.classList.remove('nav-open');
+  $('#menu-btn').setAttribute('aria-expanded', 'false');
+  // Elemen baru agar semua event listener halaman sebelumnya ikut hilang.
+  const fresh = view.cloneNode(false);
+  view.replaceWith(fresh);
+  view = fresh;
+  VIEWS[name](arg);
+  window.scrollTo(0, 0);
+}
+
+function renderNav(active) {
+  const d = getDb();
+  $('#brand-name').textContent = d.settings.gymName;
+  $('#nav').innerHTML = NAV.map(
+    (g) => `<div class="nav-group"><div class="nav-label">${g.group}</div>${g.items
+      .map(
+        (it) => `<a href="#/${it.id}" ${it.id === active ? 'aria-current="page"' : ''}>${it.label}${
+          it.count ? `<span class="count" data-presence-count>${openSessions().length}</span>` : ''
+        }</a>`
+      )
+      .join('')}</div>`
+  ).join('');
+  $('#staff-note').textContent = `Petugas: ${d.settings.staffName}`;
+  $('#theme-btn').textContent = d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap';
+  const note = $('#storage-note');
+  note.innerHTML = STORAGE_MODE.online ? '' : `<b>MODE DEMO.</b> Data tersimpan di browser ini saja, belum online.`;
+}
+
+function refreshNavCount() {
+  $$('[data-presence-count]').forEach((el) => (el.textContent = openSessions().length));
+}
+
+/* ============================== Shell ============================== */
+
+function tickClock() {
+  const n = new Date();
+  $('#clock').innerHTML = `${timeStr(n)}<small>${fmtDateLong(n)}</small>`;
+}
+
+function setupShell() {
+  $('#menu-btn').addEventListener('click', () => {
+    const open = document.body.classList.toggle('nav-open');
+    $('#menu-btn').setAttribute('aria-expanded', String(open));
+    if (open) $('#nav a')?.focus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && document.body.classList.contains('nav-open')) {
+      document.body.classList.remove('nav-open');
+      $('#menu-btn').setAttribute('aria-expanded', 'false');
+      $('#menu-btn').focus();
+    }
+  });
+  document.body.addEventListener('click', (e) => {
+    if (document.body.classList.contains('nav-open') && !e.target.closest('.sidebar') && !e.target.closest('#menu-btn')) {
+      document.body.classList.remove('nav-open');
+      $('#menu-btn').setAttribute('aria-expanded', 'false');
+    }
+  });
+  $('#theme-btn').addEventListener('click', () => {
+    const d = getDb();
+    d.settings.theme = d.settings.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', d.settings.theme);
+    save();
+    renderNav(parseHash().name === 'member' ? 'members' : parseHash().name);
+  });
+  tickClock();
+  setInterval(tickClock, 1000);
+}
+
+/* ============================== Check-in ============================== */
+
+function recentEvents(limit = 10) {
+  const d = getDb();
+  const ev = [];
+  const since = Date.now() - 36 * 3600 * 1000;
+  for (let i = d.sessions.length - 1; i >= 0 && ev.length < limit * 3; i--) {
+    const s = d.sessions[i];
+    if (new Date(s.in).getTime() < since && ev.length >= limit) break;
+    ev.push({ t: new Date(s.in), kind: 'in', memberId: s.memberId, info: s.door });
+    if (s.out) ev.push({ t: new Date(s.out), kind: 'out', memberId: s.memberId, info: OUT_LABEL[s.outType], auto: s.outType === 'auto' });
+  }
+  for (let i = d.denied.length - 1; i >= 0 && i >= d.denied.length - limit; i--) {
+    const x = d.denied[i];
+    ev.push({ t: new Date(x.at), kind: 'denied', memberId: x.memberId, info: x.reason, raw: x.raw });
+  }
+  return ev.sort((a, b) => b.t - a.t).slice(0, limit);
+}
+
+function viewCheckin() {
+  const d = getDb();
+  const noMembers = d.members.length === 0;
+  view.innerHTML = `
+    <div class="page-head">
+      <div class="grow"><h1>Check-in</h1><p>Scan QR kartu member. Scan pertama dicatat MASUK, scan berikutnya KELUAR.</p></div>
+      <div class="occupancy" id="occ" aria-live="polite"></div>
+    </div>
+    ${noMembers ? `<div class="notice warn" style="margin-bottom:16px">Belum ada member. <a href="#/members">Tambah member</a> atau <a href="#/settings">isi data demo di Pengaturan</a> untuk mencoba.</div>` : ''}
+    <div class="checkin">
+      <section class="panel scanner" aria-label="Pemindai QR">
+        <div id="reader"><div class="reader-idle">Kamera mati. Ketuk <b>Nyalakan kamera</b>, lalu arahkan QR kartu member ke kamera.</div></div>
+        <div class="scan-tools">
+          <div class="row">
+            <button class="btn primary" id="cam-btn" type="button">Nyalakan kamera</button>
+            <select id="cam-select" aria-label="Pilih kamera" hidden></select>
+          </div>
+          <p class="muted" id="cam-msg" aria-live="polite"></p>
+          <form class="manual" id="manual" autocomplete="off">
+            <label class="sr-only" for="manual-code">Kode member atau nama</label>
+            <input id="manual-code" type="text" list="member-list" placeholder="Ketik kode (GYM-0001) atau nama, atau scan dengan scanner USB" autocapitalize="characters" enterkeyhint="done">
+            <button class="btn" type="submit">Catat</button>
+            <datalist id="member-list">${d.members.map((m) => `<option value="${esc(m.code)}">${esc(m.name)}</option>`).join('')}</datalist>
+          </form>
+        </div>
+      </section>
+      <section aria-label="Hasil scan">
+        <div id="result" class="result" aria-live="assertive"></div>
+      </section>
+    </div>
+    <section class="panel" style="margin-top:20px">
+      <div class="panel-head"><h2>Kejadian terakhir</h2><span class="muted">Masuk, keluar, dan penolakan</span></div>
+      <div class="table-wrap" id="recent"></div>
+    </section>`;
+
+  const resultEl = $('#result');
+  const readerEl = $('#reader');
+  const idleHtml = readerEl.innerHTML;
+
+  const renderOcc = () => {
+    const n = openSessions().length;
+    const cap = getDb().settings.capacity;
+    $('#occ').innerHTML = `<div><div><b>${n}</b> <span class="muted">dari ${cap} orang di dalam</span></div><div class="meter ${n >= cap ? 'full' : ''}"><i style="width:${Math.min(100, (n / cap) * 100)}%"></i></div></div>`;
+    refreshNavCount();
+  };
+  const renderRecent = () => {
+    const ev = recentEvents(10);
+    if (!ev.length) {
+      $('#recent').innerHTML = `<div class="empty"><strong>Belum ada kejadian.</strong><p>Setiap scan MASUK, KELUAR, atau ditolak akan muncul di sini beserta jamnya.</p></div>`;
+      return;
+    }
+    $('#recent').innerHTML = `<table><thead><tr><th>Jam</th><th>Tanggal</th><th>Member</th><th>Kejadian</th><th>Keterangan</th></tr></thead><tbody>${ev
+      .map((e) => {
+        const m = e.memberId ? findMemberById(e.memberId) : null;
+        const chip = e.kind === 'in' ? '<span class="chip ok">MASUK</span>' : e.kind === 'out' ? '<span class="chip inv">KELUAR</span>' : '<span class="chip bad">DITOLAK</span>';
+        return `<tr><td>${timeStr(e.t)}</td><td>${fmtDate(e.t)}</td><td>${esc(m?.name ?? (e.raw ? `QR tidak dikenal` : '—'))}</td><td>${chip}</td><td>${esc(e.info ?? '')}</td></tr>`;
+      })
+      .join('')}</tbody></table>`;
+  };
+  const renderIdle = () => {
+    resultEl.className = 'result';
+    resultEl.innerHTML = `<div class="big" style="font-size:1.6rem;color:var(--muted)">Menunggu scan</div><p class="muted">Hasil MASUK atau KELUAR tampil di sini lengkap dengan nama, jam, dan sisa masa aktif paket.</p>`;
+  };
+
+  const renderResult = (res) => {
+    const m = res.member;
+    const now = new Date();
+    if (res.type === 'in') {
+      const left = res.daysLeft;
+      resultEl.className = 'result in';
+      resultEl.innerHTML = `
+        <div class="big">MASUK</div>
+        <div class="who">${avatar(m)}<div><h2>${esc(m.name)}</h2><span>${esc(m.code)}</span></div></div>
+        <dl>
+          <dt>Waktu masuk</dt><dd>${timeStr(new Date(res.session.in))} · ${fmtDateLong(new Date(res.session.in))}</dd>
+          <dt>Paket</dt><dd>${esc(planLabel(m))}</dd>
+          <dt>Berlaku sampai</dt><dd>${fmtDate(parseDateKey(m.end))} (sisa ${left} hari)</dd>
+          <dt>Kunjungan bulan ini</dt><dd>ke-${res.visitNo}</dd>
+        </dl>
+        ${res.warn ? `<div class="notice warn">Paket berakhir ${left === 0 ? 'hari ini' : `dalam ${left} hari`}. Ingatkan member untuk perpanjang.</div>` : ''}`;
+    } else if (res.type === 'out') {
+      const inAt = new Date(res.session.in);
+      resultEl.className = 'result out';
+      resultEl.innerHTML = `
+        <div class="big">KELUAR</div>
+        <div class="who">${avatar(m)}<div><h2>${esc(m.name)}</h2><span>${esc(m.code)}</span></div></div>
+        <dl>
+          <dt>Waktu keluar</dt><dd>${timeStr(new Date(res.session.out))} · ${fmtDateLong(new Date(res.session.out))}</dd>
+          <dt>Masuk pukul</dt><dd>${timeStr(inAt)}</dd>
+          <dt>Durasi latihan</dt><dd>${fmtDur(res.durationMs)}</dd>
+          <dt>Paket</dt><dd>${esc(planLabel(m))} · ${esc(expiryText(m, now))}</dd>
+        </dl>`;
+    } else if (res.type === 'ignored') {
+      resultEl.className = 'result ignored';
+      resultEl.innerHTML = `
+        <div class="big" style="font-size:2rem">SUDAH TERCATAT</div>
+        <div class="who">${avatar(m)}<div><h2>${esc(m.name)}</h2><span>${esc(m.code)}</span></div></div>
+        <p><b>${res.lastType === 'in' ? 'MASUK' : 'KELUAR'}</b> sudah dicatat pukul ${timeStr(res.lastTime)}. Scan yang sama dalam waktu singkat tidak dicatat ulang. Bisa scan lagi ${res.retrySec} detik lagi.</p>`;
+    } else if (res.type === 'ambiguous') {
+      resultEl.className = 'result ignored';
+      resultEl.innerHTML = `
+        <div class="big" style="font-size:1.8rem">PILIH MEMBER</div>
+        <p>Ditemukan ${res.matches.length} member dengan nama <b>${esc(res.query)}</b>. Ketuk salah satu:</p>
+        <div class="row">${res.matches.slice(0, 8).map((x) => `<button class="btn" type="button" data-pick-code="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</button>`).join('')}</div>`;
+    } else {
+      resultEl.className = 'result denied';
+      resultEl.innerHTML = `
+        <div class="big">DITOLAK</div>
+        ${m ? `<div class="who">${avatar(m)}<div><h2>${esc(m.name)}</h2><span>${esc(m.code)}</span></div></div>` : ''}
+        <p style="font-size:1.25rem;font-weight:600">${esc(res.reason)}</p>
+        ${m ? `<dl><dt>Paket</dt><dd>${esc(planLabel(m))}</dd><dt>Berlaku sampai</dt><dd>${esc(expiryText(m, now))}</dd></dl>` : `<p>Kode terbaca: <b>${esc(res.raw ?? '')}</b>. Pastikan memakai kartu member yang benar.</p>`}
+        <p>Penolakan ini tercatat di riwayat. Arahkan member ke resepsionis.</p>`;
+    }
+  };
+
+  let lastRaw = '', lastRawAt = 0;
+  const handle = (raw, door, allowName = false) => {
+    const t = Date.now();
+    if (raw === lastRaw && t - lastRawAt < 3000) return; // QR yang sama masih di depan kamera
+    lastRaw = raw; lastRawAt = t;
+    const res = processScan(raw, { door, allowName });
+    renderResult(res);
+    if (res.type !== 'ambiguous') beep(res.type);
+    renderOcc();
+    renderRecent();
+  };
+
+  renderIdle(); renderOcc(); renderRecent();
+
+  $('#manual').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = $('#manual-code');
+    const raw = input.value.trim();
+    if (!raw) return;
+    lastRaw = '';
+    handle(raw, 'Input manual', true);
+    input.value = '';
+    input.focus();
+  });
+  resultEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pick-code]');
+    if (!btn) return;
+    lastRaw = '';
+    handle(btn.dataset.pickCode, 'Input manual', false);
+  });
+
+  const camBtn = $('#cam-btn');
+  const camMsg = $('#cam-msg');
+  const camSel = $('#cam-select');
+  const stopUi = () => {
+    camBtn.textContent = 'Nyalakan kamera';
+    readerEl.innerHTML = idleHtml;
+  };
+  const start = async (deviceId = null) => {
+    const sup = cameraSupport();
+    if (!sup.ok) { camMsg.textContent = sup.msg; return; }
+    camMsg.textContent = 'Menyalakan kamera...';
+    camBtn.disabled = true;
+    try {
+      readerEl.innerHTML = '';
+      await startScan('reader', (txt) => handle(txt, 'Kamera HP'), deviceId);
+      camBtn.textContent = 'Matikan kamera';
+      camMsg.textContent = 'Kamera aktif. Arahkan QR ke dalam kotak.';
+      const cams = await listCameras();
+      if (cams.length > 1) {
+        camSel.hidden = false;
+        if (!camSel.options.length) {
+          camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
+        }
+      }
+    } catch (err) {
+      stopUi();
+      camMsg.textContent = explainCameraError(err);
+    } finally {
+      camBtn.disabled = false;
+    }
+  };
+  camBtn.addEventListener('click', async () => {
+    if (isScanning()) {
+      await stopScan();
+      stopUi();
+      camMsg.textContent = 'Kamera dimatikan.';
+    } else {
+      start(camSel.hidden ? null : camSel.value);
+    }
+  });
+  camSel.addEventListener('change', () => start(camSel.value));
+
+  const timer = setInterval(() => { if (autoCloseStale()) { renderOcc(); renderRecent(); } }, 30000);
+  leave = async () => { clearInterval(timer); await stopScan(); };
+}
+
+/* ============================== Sedang di dalam ============================== */
+
+function viewPresence() {
+  view.innerHTML = `
+    <div class="page-head">
+      <div class="grow"><h1>Sedang di dalam gym</h1><p>Daftar member yang sudah MASUK dan belum KELUAR. Diperbarui otomatis.</p></div>
+      <div class="occupancy" id="occ"></div>
+    </div>
+    <section class="panel"><div class="table-wrap" id="list"></div></section>`;
+
+  const render = () => {
+    autoCloseStale();
+    const d = getDb();
+    const open = openSessions().sort((a, b) => new Date(a.in) - new Date(b.in));
+    const cap = d.settings.capacity;
+    $('#occ').innerHTML = `<div><div><b>${open.length}</b> <span class="muted">dari ${cap} orang</span></div><div class="meter ${open.length >= cap ? 'full' : ''}"><i style="width:${Math.min(100, (open.length / cap) * 100)}%"></i></div></div>`;
+    refreshNavCount();
+    if (!open.length) {
+      $('#list').innerHTML = `<div class="empty"><strong>Tidak ada member di dalam gym saat ini.</strong><p>Member muncul di sini setelah scan MASUK dan hilang setelah scan KELUAR atau ditutup otomatis saat gym tutup (${esc(d.settings.closeTime)}).</p><a class="btn primary" href="#/checkin">Ke halaman Check-in</a></div>`;
+      return;
+    }
+    const now = Date.now();
+    $('#list').innerHTML = `<table><thead><tr><th>Member</th><th>Masuk</th><th>Sudah di dalam</th><th>Paket</th><th>Masa aktif</th><th>Pintu</th><th></th></tr></thead><tbody>${open
+      .map((s) => {
+        const m = findMemberById(s.memberId);
+        const ms = now - new Date(s.in);
+        const long = ms > d.settings.forgetHours * 3600000;
+        return `<tr><td><b>${esc(m?.name ?? '?')}</b><br><span class="muted">${esc(m?.code ?? '')}</span></td>
+          <td>${timeStr(new Date(s.in))}</td>
+          <td>${fmtDur(ms)} ${long ? '<span class="chip warn">Lama, mungkin lupa keluar</span>' : ''}</td>
+          <td>${esc(m ? planLabel(m) : '—')}</td><td>${m ? statusChip(m) : ''}</td><td>${esc(s.door ?? '')}</td>
+          <td class="r"><button class="btn small" data-out="${s.id}" type="button">Keluarkan</button></td></tr>`;
+      })
+      .join('')}</tbody></table>`;
+  };
+  render();
+  const timer = setInterval(render, 30000);
+  leave = () => clearInterval(timer);
+
+  view.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-out]');
+    if (!b) return;
+    const s = getDb().sessions.find((x) => x.id === b.dataset.out);
+    const m = s && findMemberById(s.memberId);
+    openDialog(
+      `<h2>Keluarkan ${esc(m?.name ?? '')} secara manual</h2>
+       <p class="muted">Dipakai jika member lupa scan keluar. Jam keluar dicatat sekarang dan alasan masuk ke audit log.</p>
+       <label class="field">Alasan (wajib)<input name="reason" type="text" required placeholder="Contoh: lupa scan saat pulang"></label>
+       <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Keluarkan</button></div>`,
+      (fd, close) => {
+        const reason = String(fd.get('reason')).trim();
+        if (!reason) throw new Error('Alasan wajib diisi.');
+        manualCheckout(s.id, reason);
+        close();
+        toast('Member dikeluarkan dan tercatat.');
+        render();
+      }
+    );
+  });
+}
+
+/* ============================== Member ============================== */
+
+function memberFormHtml(m = {}) {
+  const d = getDb();
+  return `
+    <h2>${m.id ? 'Ubah data member' : 'Member baru'}</h2>
+    <div class="grid-2">
+      <label class="field">Nama lengkap<input name="name" type="text" required value="${esc(m.name ?? '')}" placeholder="Nama Member" autocomplete="off"></label>
+      <label class="field">No. HP<input name="phone" type="tel" value="${esc(m.phone ?? '')}" placeholder="08xxxxxxxxxx"></label>
+      <label class="field">Jenis kelamin<select name="gender"><option value="">—</option>${['Laki-laki', 'Perempuan'].map((g) => `<option ${m.gender === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
+      <label class="field">Status<select name="status">${[['active', 'Aktif'], ['frozen', 'Cuti'], ['inactive', 'Nonaktif'], ['blacklist', 'Blacklist']].map(([v, l]) => `<option value="${v}" ${(m.status ?? 'active') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field">Paket<select name="planId" id="f-plan"><option value="">Belum ada paket</option>${d.plans.map((p) => `<option value="${p.id}" ${m.planId === p.id ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)</option>`).join('')}</select></label>
+      <label class="field">Mulai<input name="start" id="f-start" type="date" value="${m.start ?? ''}" ></label>
+      <label class="field">Berakhir<input name="end" id="f-end" type="date" value="${m.end ?? ''}"><span class="hint">Terisi otomatis dari paket, bisa diubah.</span></label>
+      <label class="field">Foto<input name="photo" type="file" accept="image/*"><span class="hint">Foto tampil besar saat check-in untuk mencegah titip kartu.</span></label>
+    </div>
+    <label class="field">Catatan<textarea name="note" placeholder="Opsional">${esc(m.note ?? '')}</textarea></label>
+    <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Simpan</button></div>`;
+}
+
+function bindMemberForm(form) {
+  const plan = $('#f-plan', form), start = $('#f-start', form), end = $('#f-end', form);
+  let endTouched = !!end.value;
+  end.addEventListener('input', () => (endTouched = true));
+  const recompute = () => {
+    const p = findPlan(plan.value);
+    if (p && !start.value) start.value = dateKey(new Date());
+    if (p && start.value && !endTouched) end.value = dateKey(addDays(parseDateKey(start.value), p.days - 1));
+  };
+  plan.addEventListener('change', () => { endTouched = false; recompute(); });
+  start.addEventListener('change', recompute);
+}
+
+async function saveMemberFromForm(fd, existing) {
+  const name = String(fd.get('name')).trim();
+  if (!name) throw new Error('Nama wajib diisi.');
+  const fields = {
+    name,
+    phone: String(fd.get('phone') || '').trim(),
+    gender: String(fd.get('gender') || ''),
+    status: String(fd.get('status') || 'active'),
+    planId: String(fd.get('planId') || '') || null,
+    start: String(fd.get('start') || '') || null,
+    end: String(fd.get('end') || '') || null,
+    note: String(fd.get('note') || '').trim(),
+  };
+  if (fields.start && fields.end && fields.end < fields.start) throw new Error('Tanggal berakhir tidak boleh sebelum tanggal mulai.');
+  if ((fields.start && !fields.end) || (!fields.start && fields.end)) throw new Error('Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
+  const file = fd.get('photo');
+  if (file && file.size) fields.photo = await resizePhoto(file);
+  let m;
+  if (existing) {
+    Object.assign(existing, fields);
+    m = existing;
+    addAudit('Ubah member', `${m.code} ${m.name}`);
+  } else {
+    m = newMember(fields);
+    addAudit('Member baru', `${m.code} ${m.name}`);
+  }
+  save();
+  return m;
+}
+
+function viewMembers() {
+  const d = getDb();
+  view.innerHTML = `
+    <div class="page-head">
+      <div class="grow"><h1>Daftar member</h1><p>${d.members.length} member terdaftar. Ketuk baris untuk melihat kartu QR dan riwayat.</p></div>
+      <button class="btn primary" id="add" type="button">Tambah member</button>
+    </div>
+    <div class="row" style="margin-bottom:14px">
+      <label class="sr-only" for="q">Cari member</label>
+      <input id="q" type="search" placeholder="Cari nama, kode, atau no. HP" style="max-width:340px">
+      <label class="sr-only" for="flt">Filter status</label>
+      <select id="flt" style="max-width:220px">
+        <option value="">Semua status</option><option value="active">Aktif</option><option value="soon">Segera berakhir (7 hari)</option>
+        <option value="expired">Paket berakhir</option><option value="inside">Sedang di dalam</option><option value="absent">Tidak hadir 14+ hari</option>
+        <option value="frozen">Cuti</option><option value="blacklist">Blacklist</option><option value="inactive">Nonaktif</option>
+      </select>
+    </div>
+    <section class="panel"><div class="table-wrap" id="tbl"></div></section>`;
+
+  const render = () => {
+    const q = $('#q').value.trim().toLowerCase();
+    const f = $('#flt').value;
+    const now = new Date();
+    const insideIds = new Set(openSessions().map((s) => s.memberId));
+    let list = d.members.filter((m) => !q || `${m.name} ${m.code} ${m.phone}`.toLowerCase().includes(q));
+    list = list.filter((m) => {
+      const st = membershipState(m, now);
+      if (f === 'active') return m.status === 'active' && st.ok;
+      if (f === 'soon') return m.status === 'active' && st.ok && st.daysLeft <= 7;
+      if (f === 'expired') return !st.ok && st.code === 'expired';
+      if (f === 'inside') return insideIds.has(m.id);
+      if (f === 'absent') { const x = daysSinceLastVisit(m.id, now); return m.status === 'active' && st.ok && (x == null || x >= 14); }
+      if (['frozen', 'blacklist', 'inactive'].includes(f)) return m.status === f;
+      return true;
+    });
+    if (!d.members.length) {
+      $('#tbl').innerHTML = `<div class="empty"><strong>Belum ada member.</strong><p>Tambahkan member pertama untuk membuat kartu QR. Atau isi data demo untuk mencoba laporan dan Excel lebih dulu.</p><div class="row"><button class="btn primary" id="add2" type="button">Tambah member</button><a class="btn" href="#/settings">Isi data demo</a></div></div>`;
+      $('#add2').addEventListener('click', () => $('#add').click());
+      return;
+    }
+    if (!list.length) { $('#tbl').innerHTML = `<div class="empty"><strong>Tidak ada member yang cocok.</strong><p>Ubah kata kunci atau filter.</p></div>`; return; }
+    $('#tbl').innerHTML = `<table><thead><tr><th>Member</th><th>Kode</th><th>Paket</th><th>Berakhir</th><th>Status</th><th>Terakhir hadir</th></tr></thead><tbody>${list
+      .map((m) => {
+        const last = daysSinceLastVisit(m.id, now);
+        return `<tr class="row-link" tabindex="0" data-id="${m.id}"><td><div class="row" style="flex-wrap:nowrap">${avatar(m, 'sm')}<b>${esc(m.name)}</b></div></td><td>${esc(m.code)}</td><td>${esc(planLabel(m))}</td>
+          <td>${m.end ? fmtDate(parseDateKey(m.end)) : '—'}</td>
+          <td>${statusChip(m, now)} ${insideIds.has(m.id) ? '<span class="chip inv">Di dalam</span>' : ''}</td>
+          <td>${last == null ? '<span class="muted">Belum pernah</span>' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</td></tr>`;
+      })
+      .join('')}</tbody></table>`;
+  };
+  render();
+  $('#q').addEventListener('input', render);
+  $('#flt').addEventListener('change', render);
+  view.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; });
+  view.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; } });
+  $('#add').addEventListener('click', () => {
+    const dlg = openDialog(memberFormHtml(), async (fd, close) => {
+      const m = await saveMemberFromForm(fd, null);
+      close();
+      toast(`Member ${m.name} ditambahkan (${m.code}).`);
+      location.hash = `#/member/${m.id}`;
+    });
+    bindMemberForm($('form', dlg));
+  });
+}
+
+function viewMember(id) {
+  const m = findMemberById(id);
+  if (!m) {
+    view.innerHTML = `<div class="empty"><strong>Member tidak ditemukan.</strong><a class="btn" href="#/members">Kembali ke daftar</a></div>`;
+    return;
+  }
+  const d = getDb();
+  const now = new Date();
+  const sessions = d.sessions.filter((s) => s.memberId === m.id);
+  const total = summarize(sessions);
+  const last = daysSinceLastVisit(m.id, now);
+  const inside = openSessionOf(m.id);
+  const hist = [...sessions].reverse().slice(0, 100);
+  const den = d.denied.filter((x) => x.memberId === m.id).slice(-20).reverse();
+
+  view.innerHTML = `
+    <div class="page-head">
+      <div class="grow"><p><a href="#/members">← Daftar member</a></p><h1>${esc(m.name)}</h1></div>
+      <div class="row">
+        <button class="btn" id="edit" type="button">Ubah data</button>
+        <button class="btn primary" id="extend" type="button">Perpanjang paket</button>
+      </div>
+    </div>
+    <div class="layout-member">
+      <div style="display:grid;gap:12px">
+        <div class="print-area">
+          <div class="card-id">
+            <header>${esc(d.settings.gymName)}</header>
+            <div class="body">
+              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : ''}</div></div></div>
+              <div class="qr">${qrSvg(qrPayload(m))}</div>
+              <div class="code">${esc(m.code)}</div>
+            </div>
+          </div>
+        </div>
+        <div class="row"><button class="btn" id="print" type="button">Cetak kartu</button></div>
+        <p class="muted">QR berisi kode acak, bukan nomor urut, sehingga tidak bisa ditebak.</p>
+      </div>
+      <div style="display:grid;gap:16px">
+        <section class="panel"><div class="panel-body">
+          <dl class="defs">
+            <dt class="muted">Status</dt><dd style="margin:0">${statusChip(m, now)} ${inside ? `<span class="chip inv">Di dalam sejak ${timeStr(new Date(inside.in), false)}</span>` : ''}</dd>
+            <dt class="muted">Paket</dt><dd style="margin:0">${esc(planLabel(m))}</dd>
+            <dt class="muted">Masa aktif</dt><dd style="margin:0">${m.start ? fmtDate(parseDateKey(m.start)) : '—'} s.d. ${esc(expiryText(m, now))}</dd>
+            <dt class="muted">No. HP</dt><dd style="margin:0">${esc(m.phone || '—')}</dd>
+            <dt class="muted">Terdaftar</dt><dd style="margin:0">${fmtDate(new Date(m.createdAt))}</dd>
+            <dt class="muted">Catatan</dt><dd style="margin:0">${esc(m.note || '—')}</dd>
+          </dl>
+        </div></section>
+        <dl class="summary">
+          <div><dt>Total kunjungan</dt><dd>${total.total}</dd></div>
+          <div><dt>Total jam latihan</dt><dd>${fmtDur(total.totalMs)}</dd></div>
+          <div><dt>Rata-rata durasi</dt><dd>${total.avgMs != null ? fmtDur(total.avgMs) : '—'}</dd></div>
+          <div><dt>Terakhir hadir</dt><dd>${last == null ? '—' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</dd></div>
+        </dl>
+        <section class="panel">
+          <div class="panel-head"><h2>Riwayat keluar-masuk</h2><span class="muted">${sessions.length ? `100 sesi terbaru dari ${sessions.length}` : ''}</span></div>
+          <div class="table-wrap">${hist.length ? `<table><thead><tr><th>Tanggal</th><th>Hari</th><th>Masuk</th><th>Keluar</th><th>Durasi</th><th>Cara keluar</th></tr></thead><tbody>${hist
+            .map((s) => { const t = new Date(s.in); const du = sessionDuration(s); return `<tr><td>${fmtDate(t)}</td><td>${DAYS[t.getDay()]}</td><td>${timeStr(t)}</td><td>${s.out ? timeStr(new Date(s.out)) : '<span class="chip inv">Masih di dalam</span>'}</td><td>${du != null ? fmtDur(du) : '—'}</td><td>${s.out ? esc(OUT_LABEL[s.outType] ?? '') : ''}</td></tr>`; })
+            .join('')}</tbody></table>` : `<div class="empty"><strong>Belum ada kunjungan.</strong><p>Riwayat muncul setelah member scan MASUK pertama kali.</p></div>`}</div>
+        </section>
+        ${den.length ? `<section class="panel"><div class="panel-head"><h2>Percobaan masuk ditolak</h2></div><div class="table-wrap"><table><thead><tr><th>Waktu</th><th>Alasan</th></tr></thead><tbody>${den.map((x) => `<tr><td>${fmtDateTime(new Date(x.at))}</td><td>${esc(x.reason)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
+      </div>
+    </div>`;
+
+  $('#print').addEventListener('click', () => window.print());
+  $('#edit').addEventListener('click', () => {
+    const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
+      await saveMemberFromForm(fd, m);
+      close();
+      toast('Data member disimpan.');
+      route();
+    });
+    bindMemberForm($('form', dlg));
+  });
+  $('#extend').addEventListener('click', () => {
+    openDialog(
+      `<h2>Perpanjang paket ${esc(m.name)}</h2>
+       <p class="muted">Jika paket masih aktif, masa baru dihitung mulai sehari setelah tanggal berakhir. Jika sudah berakhir, dihitung mulai hari ini.</p>
+       <label class="field">Pilih paket<select name="planId" required>${d.plans.map((p) => `<option value="${p.id}" ${p.id === m.planId ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
+       <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Perpanjang</button></div>`,
+      (fd, close) => {
+        const p = findPlan(String(fd.get('planId')));
+        if (!p) throw new Error('Pilih paket.');
+        extendMembership(m, p);
+        close();
+        toast(`Paket diperpanjang sampai ${fmtDate(parseDateKey(m.end))}.`);
+        route();
+      }
+    );
+  });
+}
+
+/* ============================== Riwayat ============================== */
+
+const histState = { from: null, to: null, q: '', tab: 'visits' };
+
+function viewHistory() {
+  const today = startOfDay(new Date());
+  histState.from ??= dateKey(addDays(today, -6));
+  histState.to ??= dateKey(today);
+  view.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>Riwayat keluar-masuk</h1><p>Setiap sesi: siapa, tanggal, kapan masuk, kapan keluar.</p></div></div>
+    <div class="row" style="margin-bottom:14px;align-items:flex-end">
+      <label class="field">Dari<input id="from" type="date" value="${histState.from}"></label>
+      <label class="field">Sampai<input id="to" type="date" value="${histState.to}"></label>
+      <label class="field" style="flex:1;min-width:200px">Cari member<input id="q" type="search" value="${esc(histState.q)}" placeholder="Nama atau kode"></label>
+      <div class="seg" role="group" aria-label="Jenis data">
+        <button type="button" data-tab="visits" aria-pressed="${histState.tab === 'visits'}">Keluar-masuk</button>
+        <button type="button" data-tab="denied" aria-pressed="${histState.tab === 'denied'}">Ditolak</button>
+      </div>
+    </div>
+    <section class="panel"><div class="panel-head"><h2 id="h-title"></h2><span class="muted" id="h-count"></span></div><div class="table-wrap" id="tbl"></div></section>`;
+
+  const LIMIT = 300;
+  const render = () => {
+    const from = parseDateKey(histState.from), to = addDays(parseDateKey(histState.to), 1);
+    const q = histState.q.toLowerCase();
+    const matchM = (id, raw) => {
+      if (!q) return true;
+      const m = id ? findMemberById(id) : null;
+      return `${m?.name ?? ''} ${m?.code ?? ''} ${raw ?? ''}`.toLowerCase().includes(q);
+    };
+    $$('[data-tab]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tab === histState.tab)));
+    if (histState.tab === 'visits') {
+      const list = sessionsIn(from, to).filter((s) => matchM(s.memberId)).reverse();
+      $('#h-title').textContent = 'Sesi keluar-masuk';
+      $('#h-count').textContent = `${list.length} sesi${list.length > LIMIT ? `, ${LIMIT} terbaru ditampilkan (unduh Excel untuk semuanya)` : ''}`;
+      $('#tbl').innerHTML = list.length
+        ? `<table><thead><tr><th>Tanggal</th><th>Hari</th><th>Member</th><th>Kode</th><th>Masuk</th><th>Keluar</th><th>Durasi</th><th>Cara keluar</th><th>Pintu</th></tr></thead><tbody>${list.slice(0, LIMIT).map((s) => {
+            const t = new Date(s.in); const m = findMemberById(s.memberId); const du = sessionDuration(s);
+            return `<tr><td>${fmtDate(t)}</td><td>${DAYS[t.getDay()]}</td><td><b>${esc(m?.name ?? '?')}</b></td><td>${esc(m?.code ?? '')}</td><td>${timeStr(t)}</td><td>${s.out ? timeStr(new Date(s.out)) : '<span class="chip inv">Masih di dalam</span>'}</td><td>${du != null ? fmtDur(du) : '—'}</td><td>${s.out ? esc(OUT_LABEL[s.outType] ?? '') : ''}</td><td>${esc(s.door ?? '')}</td></tr>`;
+          }).join('')}</tbody></table>`
+        : `<div class="empty"><strong>Tidak ada sesi pada rentang ini.</strong><p>Ubah tanggal, atau scan member di halaman Check-in.</p></div>`;
+    } else {
+      const list = deniedIn(from, to).filter((x) => matchM(x.memberId, x.raw)).reverse();
+      $('#h-title').textContent = 'Percobaan masuk yang ditolak';
+      $('#h-count').textContent = `${list.length} kejadian`;
+      $('#tbl').innerHTML = list.length
+        ? `<table><thead><tr><th>Tanggal</th><th>Jam</th><th>Member</th><th>Alasan</th><th>Pintu</th></tr></thead><tbody>${list.slice(0, LIMIT).map((x) => {
+            const t = new Date(x.at); const m = x.memberId ? findMemberById(x.memberId) : null;
+            return `<tr><td>${fmtDate(t)}</td><td>${timeStr(t)}</td><td>${m ? `<b>${esc(m.name)}</b> ${esc(m.code)}` : `<span class="muted">QR tidak dikenal</span>`}</td><td>${esc(x.reason)}</td><td>${esc(x.door ?? '')}</td></tr>`;
+          }).join('')}</tbody></table>`
+        : `<div class="empty"><strong>Tidak ada penolakan pada rentang ini.</strong></div>`;
+    }
+  };
+  render();
+  $('#from').addEventListener('change', (e) => { histState.from = e.target.value; render(); });
+  $('#to').addEventListener('change', (e) => { histState.to = e.target.value; render(); });
+  $('#q').addEventListener('input', (e) => { histState.q = e.target.value; render(); });
+  view.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { histState.tab = b.dataset.tab; render(); } });
+}
+
+/* ============================== Laporan ============================== */
+
+const repState = { kind: 'day', anchor: null };
+const KIND_LABEL = { day: 'Hari', week: 'Minggu', month: 'Bulan', year: 'Tahun' };
+
+function viewReports() {
+  repState.anchor ??= startOfDay(new Date());
+  const years = new Set([new Date().getFullYear()]);
+  getDb().sessions.forEach((s) => years.add(new Date(s.in).getFullYear()));
+  const yearOpts = [...years].sort().reverse();
+
+  view.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>Laporan dan Excel</h1><p>Rekap per hari, minggu, bulan, dan tahun. Semua angka dihitung dari log keluar-masuk.</p></div></div>
+    <div class="row" style="margin-bottom:16px">
+      <div class="seg" role="group" aria-label="Periode">${Object.entries(KIND_LABEL).map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${repState.kind === k}">${l}</button>`).join('')}</div>
+      <button class="btn" id="prev" type="button" aria-label="Periode sebelumnya">‹ Sebelumnya</button>
+      <button class="btn" id="next" type="button" aria-label="Periode berikutnya">Berikutnya ›</button>
+      <button class="btn" id="today" type="button">Hari ini</button>
+      <label class="sr-only" for="anchor">Pilih tanggal</label>
+      <input id="anchor" type="date" style="max-width:190px">
+    </div>
+    <div id="rep"></div>
+    <section class="panel" style="margin-top:20px">
+      <div class="panel-head"><h2>Unduh Excel</h2></div>
+      <div class="panel-body" style="display:grid;gap:12px">
+        <p>File Excel berisi: <b>Log Kunjungan</b> (nama, tanggal, jam masuk, jam keluar, durasi), <b>Penolakan</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>. Total kunjungan memakai rumus dari log, jadi selalu cocok dengan data mentah.</p>
+        <div class="row">
+          <label class="field" style="width:140px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
+          <button class="btn primary" id="xl" type="button" style="align-self:flex-end">Unduh Excel (.xlsx)</button>
+        </div>
+        <p class="muted">Google Sheets otomatis belum aktif pada versi demo ini. Lihat Pengaturan.</p>
+      </div>
+    </section>`;
+
+  const render = () => {
+    const r = periodRange(repState.kind, repState.anchor);
+    $('#anchor').value = dateKey(repState.anchor);
+    $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === repState.kind)));
+    const ses = sessionsIn(r.from, r.to);
+    const den = deniedIn(r.from, r.to);
+    const sm = summarize(ses);
+    const dist = distribution(repState.kind, r, ses);
+    const max = Math.max(1, ...dist.map((x) => x.count));
+    const top = memberRecap(ses).filter((x) => x.visits > 0).slice(0, 5);
+    const hasData = ses.length > 0;
+
+    $('#rep').innerHTML = `
+      <h2 style="margin-bottom:10px">${esc(r.label)}</h2>
+      ${hasData ? `
+      <dl class="summary">
+        <div><dt>Total kunjungan</dt><dd>${sm.total}</dd></div>
+        <div><dt>Member berbeda</dt><dd>${sm.unique}</dd></div>
+        <div><dt>Rata-rata durasi</dt><dd>${sm.avgMs != null ? fmtDur(sm.avgMs) : '—'}</dd></div>
+        <div><dt>Puncak di dalam</dt><dd>${sm.peak} <small>orang</small></dd></div>
+        <div><dt>Jam tersibuk</dt><dd>${sm.busiestHour != null ? `${pad(sm.busiestHour)}.00` : '—'}</dd></div>
+        <div><dt>Ditolak</dt><dd>${den.length}</dd></div>
+      </dl>
+      <p class="muted" style="margin-top:6px">Rata-rata durasi tidak menghitung ${sm.auto} sesi yang ditutup otomatis${sm.stillInside ? ` dan ${sm.stillInside} yang masih di dalam` : ''}.</p>
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>${distributionQuestion[repState.kind]}</h3></div>
+        <div class="panel-body"><div class="bars" role="img" aria-label="Grafik kunjungan">${dist.map((x) => `<div class="bar ${x.count === max && max > 0 ? 'max' : ''} ${x.count === 0 ? 'zero' : ''}" title="${esc(x.title)}: ${x.count} kunjungan"><b>${x.count || ''}</b><i style="height:${(x.count / max) * 100}%"></i><span>${esc(x.label)}</span></div>`).join('')}</div></div>
+      </section>
+      <div class="layout-2col" style="margin-top:16px">
+        <section class="panel"><div class="panel-head"><h3>Paling sering hadir</h3></div><div class="table-wrap"><table><thead><tr><th>Member</th><th class="r">Hadir</th><th class="r">Jam latihan</th></tr></thead><tbody>${top.map((x) => `<tr><td>${esc(x.member.name)}</td><td class="r">${x.visits}</td><td class="r">${fmtDur(x.ms)}</td></tr>`).join('')}</tbody></table></div></section>
+        <section class="panel"><div class="panel-head"><h3>Kunjungan pada periode ini</h3><span class="muted">${ses.length > 60 ? '60 terbaru dari ' + ses.length : ses.length + ' sesi'}</span></div><div class="table-wrap" style="max-height:420px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Masuk</th><th>Keluar</th><th>Durasi</th></tr></thead><tbody>${[...ses].reverse().slice(0, 60).map((s) => { const t = new Date(s.in); const m = findMemberById(s.memberId); const du = countableDuration(s); return `<tr><td>${fmtDate(t)}</td><td>${esc(m?.name ?? '?')}</td><td>${timeStr(t)}</td><td>${s.out ? timeStr(new Date(s.out)) : '—'}</td><td>${s.outType === 'auto' ? '<span class="muted">Otomatis</span>' : du != null ? fmtDur(du) : '—'}</td></tr>`; }).join('')}</tbody></table></div></section>
+      </div>` : `<div class="panel"><div class="empty"><strong>Belum ada kunjungan pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK di halaman Check-in. Untuk mencoba tampilan laporan, isi data demo di Pengaturan.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/settings">Pengaturan</a></div></div></div>`}`;
+  };
+  render();
+
+  view.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-kind]');
+    if (k) { repState.kind = k.dataset.kind; render(); }
+  });
+  $('#prev').addEventListener('click', () => { repState.anchor = periodRange(repState.kind, repState.anchor).prev; render(); });
+  $('#next').addEventListener('click', () => { repState.anchor = periodRange(repState.kind, repState.anchor).next; render(); });
+  $('#today').addEventListener('click', () => { repState.anchor = startOfDay(new Date()); render(); });
+  $('#anchor').addEventListener('change', (e) => { if (e.target.value) { repState.anchor = parseDateKey(e.target.value); render(); } });
+  $('#xl').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Menyiapkan file...';
+    try {
+      const name = await downloadExcel(Number($('#xl-year').value));
+      toast(`File ${name} diunduh.`);
+    } catch (err) {
+      toast(`Gagal membuat Excel: ${err.message}`, 6000);
+      console.error(err);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Unduh Excel (.xlsx)';
+    }
+  });
+}
+
+/* ============================== Pengaturan ============================== */
+
+function viewSettings() {
+  const d = getDb();
+  const s = d.settings;
+  const demo = hasDemo();
+  view.innerHTML = `
+    <div class="page-head"><div class="grow"><h1>Pengaturan</h1><p>Data gym, aturan check-in, paket, dan cadangan data.</p></div></div>
+    <div style="display:grid;gap:18px;max-width:880px">
+      <form class="panel" id="f-gym"><div class="panel-head"><h2>Data gym dan aturan check-in</h2></div><div class="panel-body" style="display:grid;gap:14px">
+        <div class="grid-2">
+          <label class="field">Nama gym<input name="gymName" type="text" required value="${esc(s.gymName)}"></label>
+          <label class="field">Nama petugas<input name="staffName" type="text" required value="${esc(s.staffName)}"><span class="hint">Tercatat di setiap sesi dan audit log. Login per petugas menyusul.</span></label>
+          <label class="field">Jam buka<input name="openTime" type="time" required value="${s.openTime}"></label>
+          <label class="field">Jam tutup<input name="closeTime" type="time" required value="${s.closeTime}"><span class="hint">Sesi yang lupa keluar ditutup otomatis pada jam ini.</span></label>
+          <label class="field">Kapasitas maksimal<input name="capacity" type="number" min="1" required value="${s.capacity}"></label>
+          <label class="field">Jeda anti-dobel scan (detik)<input name="debounceSec" type="number" min="0" max="600" required value="${s.debounceSec}"><span class="hint">Scan ulang oleh member yang sama dalam jeda ini tidak dicatat.</span></label>
+          <label class="field">Batas lupa keluar (jam)<input name="forgetHours" type="number" min="1" max="24" required value="${s.forgetHours}"><span class="hint">Dipakai menandai sesi yang kelamaan di halaman "Sedang di dalam".</span></label>
+        </div>
+        <div><button class="btn primary" type="submit">Simpan</button></div>
+      </div></form>
+
+      <form class="panel" id="f-plans"><div class="panel-head"><h2>Paket keanggotaan</h2><button class="btn small" id="add-plan" type="button">Tambah paket</button></div><div class="panel-body" style="display:grid;gap:12px">
+        <p class="muted">Isi harga sesuai gym Anda. Harga yang kosong tidak ditampilkan.</p>
+        <div id="plans" style="display:grid;gap:8px"></div>
+        <div><button class="btn primary" type="submit">Simpan paket</button></div>
+      </div></form>
+
+      <section class="panel"><div class="panel-head"><h2>Penyimpanan dan integrasi</h2></div><div class="panel-body" style="display:grid;gap:12px">
+        <div class="notice warn"><b>Penyimpanan online belum aktif.</b> Pada versi demo, data disimpan di browser perangkat ini saja. Update aplikasi lewat GitHub tidak menghapus data ini, tetapi data tidak ikut ke perangkat lain. Database online (agar data aman dan sama di semua HP) adalah tahap berikutnya.</div>
+        <div class="notice"><b>Google Sheets otomatis: belum aktif.</b> Membutuhkan database online dan akun Google. Excel sudah bisa diunduh dari halaman Laporan.</div>
+      </div></section>
+
+      <section class="panel"><div class="panel-head"><h2>Cadangan dan data</h2></div><div class="panel-body" style="display:grid;gap:14px">
+        <div class="row"><button class="btn" id="backup" type="button">Unduh cadangan (.json)</button>
+          <label class="btn" for="restore" style="cursor:pointer">Pulihkan dari cadangan</label><input id="restore" type="file" accept="application/json,.json" class="sr-only"></div>
+        <hr style="border:0;border-top:1px solid var(--line);width:100%">
+        <div class="row">
+          <button class="btn" id="seed" type="button" ${demo ? 'disabled' : ''}>Isi data demo</button>
+          <button class="btn" id="unseed" type="button" ${demo ? '' : 'disabled'}>Hapus data demo</button>
+          <span class="muted">Data demo diberi label DEMO dan hanya untuk mencoba. Hapus sebelum dipakai resmi.</span>
+        </div>
+        <hr style="border:0;border-top:1px solid var(--line);width:100%">
+        <div><button class="btn danger" id="wipe" type="button">Hapus semua data</button></div>
+      </div></section>
+    </div>`;
+
+  $('#f-gym').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    Object.assign(d.settings, {
+      gymName: String(fd.get('gymName')).trim() || s.gymName,
+      staffName: String(fd.get('staffName')).trim() || s.staffName,
+      openTime: String(fd.get('openTime')), closeTime: String(fd.get('closeTime')),
+      capacity: Number(fd.get('capacity')), debounceSec: Number(fd.get('debounceSec')), forgetHours: Number(fd.get('forgetHours')),
+    });
+    if (d.settings.closeTime <= d.settings.openTime) { toast('Jam tutup harus setelah jam buka.'); return; }
+    save();
+    renderNav('settings');
+    toast('Pengaturan disimpan.');
+  });
+
+  const plansEl = $('#plans');
+  const drawPlans = (rows) => {
+    plansEl.innerHTML = rows.map((p, i) => `
+      <div class="plan-row" data-row="${i}">
+        <label class="field">Nama paket<input name="n" type="text" required value="${esc(p.name)}"></label>
+        <label class="field">Durasi (hari)<input name="d" type="number" min="1" required value="${p.days}"></label>
+        <label class="field">Harga (Rp)<input name="p" type="number" min="0" value="${p.price ?? ''}" placeholder="Isi harga"></label>
+        <button class="btn small danger" type="button" data-del="${i}" aria-label="Hapus paket ${esc(p.name)}">Hapus</button>
+      </div>`).join('');
+  };
+  let planRows = d.plans.map((p) => ({ ...p }));
+  drawPlans(planRows);
+  const readRows = () => $$('[data-row]', plansEl).map((row, i) => ({
+    id: planRows[i].id, name: $('[name=n]', row).value.trim(), days: Number($('[name=d]', row).value),
+    price: $('[name=p]', row).value === '' ? null : Number($('[name=p]', row).value),
+  }));
+  $('#add-plan').addEventListener('click', () => { planRows = readRows(); planRows.push({ id: 'p-' + Math.random().toString(36).slice(2, 8), name: '', days: 30, price: null }); drawPlans(planRows); });
+  plansEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del]');
+    if (!b) return;
+    planRows = readRows();
+    const p = planRows[Number(b.dataset.del)];
+    if (d.members.some((m) => m.planId === p.id)) { toast('Paket ini dipakai member, tidak bisa dihapus.'); return; }
+    planRows.splice(Number(b.dataset.del), 1);
+    drawPlans(planRows);
+  });
+  $('#f-plans').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const rows = readRows();
+    if (!rows.length) { toast('Minimal satu paket.'); return; }
+    if (rows.some((r) => !r.name || !(r.days >= 1))) { toast('Nama paket dan durasi (minimal 1 hari) wajib diisi.'); return; }
+    d.plans = rows;
+    planRows = rows.map((r) => ({ ...r }));
+    save();
+    toast('Paket disimpan.');
+  });
+
+  $('#backup').addEventListener('click', () => {
+    const blob = new Blob([JSON.stringify(getDb(), null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `cadangan-absensi-gym-${dateKey(new Date())}.json`;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  });
+  $('#restore').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text());
+      if (!Array.isArray(parsed.members) || !Array.isArray(parsed.sessions)) throw new Error('Format cadangan tidak dikenali.');
+      const ok = await confirmDialog({ title: 'Pulihkan dari cadangan?', body: `Semua data saat ini akan diganti dengan isi file (${parsed.members.length} member, ${parsed.sessions.length} sesi).`, danger: true, confirmLabel: 'Ya, ganti data' });
+      if (!ok) return;
+      replaceAll(parsed);
+      toast('Data dipulihkan.');
+      route();
+    } catch (err) { toast(`Gagal memulihkan: ${err.message}`, 5000); }
+    e.target.value = '';
+  });
+  $('#seed').addEventListener('click', () => { const n = seedDemo(); toast(`${n} member demo dan riwayat 5 minggu ditambahkan.`); route(); });
+  $('#unseed').addEventListener('click', async () => {
+    if (await confirmDialog({ title: 'Hapus data demo?', body: 'Hanya data berlabel DEMO yang dihapus. Data asli tidak tersentuh.', confirmLabel: 'Hapus data demo' })) { removeDemo(); toast('Data demo dihapus.'); route(); }
+  });
+  $('#wipe').addEventListener('click', async () => {
+    if (await confirmDialog({ title: 'Hapus SEMUA data?', body: 'Member, riwayat keluar-masuk, dan pengaturan akan dihapus permanen dari browser ini. Unduh cadangan lebih dulu bila perlu.', danger: true, confirmLabel: 'Ya, hapus semua' })) { resetAll(); toast('Semua data dihapus.'); renderNav('settings'); route(); }
+  });
+}
+
+/* ============================== Mulai ============================== */
+
+load();
+autoCloseStale();
+setupShell();
+window.addEventListener('hashchange', route);
+setInterval(() => { if (autoCloseStale()) refreshNavCount(); }, 30000);
+route();

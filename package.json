@@ -1,0 +1,11 @@
+{
+  "name": "gym-absensi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Absensi member gym dengan QR lewat kamera HP, rekap harian/mingguan/bulanan/tahunan, ekspor Excel.",
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node tests/logic.test.mjs"
+  }
+}

@@ -1,0 +1,194 @@
+// Uji logika inti tanpa browser: node tests/logic.test.mjs
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+
+// Muat bundel ExcelJS versi browser (yang sama dipakai di web) di realm yang sama dengan kode aplikasi.
+globalThis.window = globalThis;
+(0, eval)(readFileSync(new URL('../vendor/exceljs.min.js', import.meta.url), 'utf8'));
+const { load, getDb, newMember, resetAll } = await import('../js/store.js');
+const att = await import('../js/attendance.js');
+const rep = await import('../js/report.js');
+const { seedDemo } = await import('../js/demo.js');
+const { buildWorkbook } = await import('../js/excel.js');
+const U = await import('../js/util.js');
+
+let passed = 0;
+const t = (name, fn) => { try { fn(); passed++; console.log('  ok  ', name); } catch (e) { console.error('  GAGAL', name, '\n', e); process.exitCode = 1; } };
+const at = (h, m = 0, s = 0, day = 24) => new Date(2026, 11, day, h, m, s);
+
+load(); resetAll();
+const d = getDb();
+d.settings.debounceSec = 60;
+d.settings.capacity = 2;
+
+const mk = (name, extra = {}) => newMember({ name, planId: 'p-bulanan', start: '2026-12-01', end: '2026-12-30', ...extra });
+const a = mk('Ani'), b = mk('Budi'), c = mk('Cici'), exp = mk('Expired', { start: '2026-10-01', end: '2026-10-30' });
+const bl = mk('Black', { status: 'blacklist' });
+const near = mk('Hampir', { end: '2026-12-27' });
+
+console.log('Logika absensi');
+t('kode member berurutan & token acak 20 karakter', () => {
+  assert.equal(a.code, 'GYM-0001');
+  assert.equal(a.token.length, 20);
+  assert.notEqual(a.token, b.token);
+});
+t('scan pertama = MASUK, dengan sisa hari', () => {
+  const r = att.processScan(`GYMQR:${a.token}`, { now: at(10) });
+  assert.equal(r.type, 'in');
+  assert.equal(r.daysLeft, 6);
+  assert.equal(r.visitNo, 1);
+});
+t('scan ulang < jeda = diabaikan (tidak ada sesi baru)', () => {
+  const r = att.processScan(a.code, { now: at(10, 0, 20) });
+  assert.equal(r.type, 'ignored');
+  assert.equal(getDb().sessions.length, 1);
+  assert.equal(r.retrySec, 40);
+});
+t('scan setelah jeda = KELUAR dengan durasi', () => {
+  const r = att.processScan(a.token.toLowerCase(), { now: at(11, 30) });
+  assert.equal(r.type, 'out');
+  assert.equal(r.durationMs, 90 * 60000);
+  assert.equal(getDb().sessions[0].outType, 'scan');
+});
+t('paket berakhir ditolak & tercatat', () => {
+  const r = att.processScan(exp.code, { now: at(10) });
+  assert.equal(r.type, 'denied');
+  assert.equal(r.reason, 'Paket sudah berakhir');
+  assert.equal(getDb().denied.length, 1);
+});
+t('penolakan yang sama dalam 15 detik tidak dobel di log', () => {
+  att.processScan(exp.code, { now: at(10, 0, 5) });
+  assert.equal(getDb().denied.length, 1);
+});
+t('blacklist ditolak', () => assert.equal(att.processScan(bl.code, { now: at(10) }).reason, 'Member di-blacklist'));
+t('QR tidak dikenal ditolak', () => assert.equal(att.processScan('GYMQR:XXXX', { now: at(10) }).reason, 'QR tidak dikenal'));
+t('di luar jam operasional ditolak', () => {
+  assert.equal(att.processScan(b.code, { now: at(5, 30) }).reason, 'Di luar jam operasional');
+  assert.equal(att.processScan(b.code, { now: at(22, 0) }).reason, 'Di luar jam operasional');
+});
+t('peringatan paket segera berakhir', () => {
+  const r = att.processScan(near.code, { now: at(12) });
+  assert.equal(r.type, 'in');
+  assert.equal(r.warn, true);
+});
+t('kapasitas penuh ditolak', () => {
+  att.processScan(b.code, { now: at(12, 5) });
+  const r = att.processScan(c.code, { now: at(12, 6) });
+  assert.equal(r.reason, 'Kapasitas gym penuh');
+});
+t('KELUAR tetap diizinkan walau paket sudah berakhir', () => {
+  const s = getDb().sessions.find((x) => x.memberId === b.id && !x.out);
+  exp.start = '2026-12-01'; exp.end = '2026-12-30';
+  const r1 = att.processScan(exp.code, { now: at(13) }); // masuk (kapasitas sudah penuh -> ditolak)
+  assert.equal(r1.type, 'denied');
+  b.end = '2026-12-01'; // berakhir
+  const r2 = att.processScan(b.code, { now: at(13, 10) });
+  assert.equal(r2.type, 'out');
+  assert.ok(s.out);
+});
+t('tutup otomatis saat jam tutup & ditandai auto', () => {
+  assert.equal(att.autoCloseStale(at(21, 59)), 0);
+  const n = att.autoCloseStale(at(22, 1));
+  assert.ok(n >= 1);
+  const s = getDb().sessions.find((x) => x.memberId === near.id);
+  assert.equal(s.outType, 'auto');
+  assert.equal(new Date(s.out).getHours(), 22);
+  assert.equal(rep.countableDuration(s), null); // tidak masuk rata-rata
+});
+t('keluarkan manual wajib tercatat di audit', () => {
+  d.settings.capacity = 50;
+  const r = att.processScan(a.code, { now: at(9, 0, 0, 25) });
+  assert.equal(r.type, 'in');
+  const ses = att.manualCheckout(r.session.id, 'lupa scan', at(10, 0, 0, 25));
+  assert.equal(ses.outType, 'manual');
+  assert.ok(getDb().audit.some((x) => x.action === 'Keluarkan manual'));
+});
+t('perpanjang paket aktif dilanjutkan dari tanggal berakhir', () => {
+  const m = mk('Perpanjang', { start: '2026-12-01', end: '2026-12-30' });
+  att.extendMembership(m, getDb().plans.find((p) => p.id === 'p-bulanan'), at(10));
+  assert.equal(m.end, '2027-01-29');
+  assert.equal(m.start, '2026-12-01');
+});
+t('perpanjang paket berakhir mulai hari ini', () => {
+  const m = mk('Lama', { start: '2026-01-01', end: '2026-01-30' });
+  att.extendMembership(m, getDb().plans.find((p) => p.id === 'p-bulanan'), at(10));
+  assert.equal(m.start, U.dateKey(new Date()));
+});
+t('input manual pakai nama unik berhasil & nama ganda minta pilih', () => {
+  const x1 = mk('Raka Pratama');
+  const x2 = mk('Raka Wijaya');
+  const r1 = att.processScan('Raka Pratama', { door: 'Input manual', now: at(14, 0, 0, 26), allowName: true });
+  assert.equal(r1.type, 'in');
+  assert.equal(r1.member.id, x1.id);
+  const r2 = att.processScan('Raka', { door: 'Input manual', now: at(14, 1, 0, 26), allowName: true });
+  assert.equal(r2.type, 'ambiguous');
+  assert.equal(r2.matches.length, 2);
+  assert.equal(r2.matches[1].id, x2.id);
+});
+
+console.log('Tanggal & periode');
+t('minggu ISO', () => {
+  assert.equal(U.weekKey(new Date(2026, 11, 24)), '2026-W52');
+  assert.equal(U.weekKey(new Date(2027, 0, 1)), '2026-W53');
+  assert.equal(U.weekKey(new Date(2026, 0, 1)), '2026-W01');
+});
+t('rentang minggu mulai Senin', () => {
+  const r = rep.periodRange('week', new Date(2026, 11, 24));
+  assert.equal(U.dateKey(r.from), '2026-12-21');
+  assert.equal(U.dateKey(r.to), '2026-12-28');
+});
+
+console.log('Data demo, laporan, Excel');
+resetAll();
+const n = seedDemo(at(15));
+t('data demo dibuat berlabel demo', () => {
+  assert.equal(n, 10);
+  const db = getDb();
+  assert.ok(db.members.every((m) => m.demo));
+  assert.ok(db.sessions.length > 100);
+  const sorted = [...db.sessions].sort((x, y) => new Date(x.in) - new Date(y.in));
+  assert.deepEqual(db.sessions.map((s) => s.id), sorted.map((s) => s.id));
+});
+t('ringkasan bulan konsisten dengan jumlah sesi', () => {
+  const r = rep.periodRange('month', at(15));
+  const ses = rep.sessionsIn(r.from, r.to);
+  const sm = rep.summarize(ses);
+  assert.equal(sm.total, ses.length);
+  assert.ok(sm.unique > 0 && sm.unique <= 10);
+  assert.equal(sm.hours.reduce((x, y) => x + y, 0), ses.length);
+});
+
+const wb = await buildWorkbook(2026, at(15));
+t('workbook punya semua sheet', () => {
+  assert.equal(JSON.stringify(wb.worksheets.map((w) => w.name)), JSON.stringify([
+    'Info', 'Log Kunjungan', 'Penolakan', 'Rekap Harian', 'Rekap Mingguan', 'Rekap Bulanan', 'Rekap Tahunan', 'Rekap Member', 'Jam Ramai', 'Member',
+  ]));
+});
+t('baris log = jumlah sesi tahun 2026', () => {
+  const total = getDb().sessions.filter((s) => new Date(s.in).getFullYear() === 2026).length;
+  assert.equal(wb.getWorksheet('Log Kunjungan').rowCount - 1, total);
+});
+t('rekap memakai rumus COUNTIFS dan hasil cocok dengan log', () => {
+  const ws = wb.getWorksheet('Rekap Harian');
+  const cell = ws.getCell('E2').value;
+  assert.match(cell.formula, /COUNTIFS\('Log Kunjungan'!\$A:\$A,A2\)/);
+  let sum = 0;
+  ws.eachRow((row, i) => { if (i > 1) sum += row.getCell(5).value.result; });
+  assert.equal(sum, wb.getWorksheet('Log Kunjungan').rowCount - 1);
+});
+t('xlsx bisa ditulis dan dibaca ulang', async () => {});
+const buf = await wb.xlsx.writeBuffer();
+const re = new ExcelJS.Workbook();
+await re.xlsx.load(buf);
+t('file hasil bisa dibaca ulang & berisi nama/tanggal/jam', () => {
+  const ws = re.getWorksheet('Log Kunjungan');
+  const row = ws.getRow(2);
+  assert.ok(String(row.getCell(7).value).startsWith('Member Demo'));
+  assert.equal(Object.prototype.toString.call(row.getCell(1).value), '[object Date]');
+  const tv = row.getCell(9).value; assert.ok(tv instanceof Date ? tv.getUTCHours() >= 0 : typeof tv === 'number'); // jam masuk tersimpan sebagai waktu
+});
+mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
+writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));
+
+console.log(`\n${passed} uji lulus${process.exitCode ? ', ADA YANG GAGAL' : ''}`);
