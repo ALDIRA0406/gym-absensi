@@ -64,6 +64,7 @@ if not defined GIT_EMAIL goto :fail
 
 git config user.name "!GIT_NAME!"
 git config user.email "!GIT_EMAIL!"
+git config http.sslBackend openssl
 git branch -M main
 
 git remote get-url origin >nul 2>nul
