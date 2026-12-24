@@ -127,9 +127,9 @@ jobs:
           python3 - <<'PY'
           import ftplib, os, sys
 
-          host = os.environ['FTP_SERVER']
-          user = os.environ['FTP_USERNAME']
-          passwd = os.environ['FTP_PASSWORD']
+          host = os.environ['FTP_SERVER'].strip()
+          user = os.environ['FTP_USERNAME'].strip()
+          passwd = os.environ['FTP_PASSWORD'].strip()
           db_ready = os.environ.get('DB_READY') == 'true'
           root_dir = '/vanogym.infinityfreeapp.com/htdocs'
           stage_dir = '_stage'
