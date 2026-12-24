@@ -47,7 +47,7 @@ function db_is_sqlite(PDO $pdo): bool {
 }
 
 function now_iso(): string {
-  return date('c');
+  return (new DateTimeImmutable('now'))->format('Y-m-d\TH:i:s.vP');
 }
 
 function uuid_v4(): string {

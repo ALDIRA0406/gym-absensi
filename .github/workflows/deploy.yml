@@ -73,14 +73,11 @@ jobs:
           if [ -n "$DB_HOST" ] && [ -n "$DB_NAME" ]; then
             php -r '
               $cfg = [
-                "driver" => "mysql",
-                "host" => getenv("DB_HOST"),
-                "port" => 3306,
-                "dbname" => getenv("DB_NAME"),
-                "user" => getenv("DB_USER") ?: "",
-                "pass" => getenv("DB_PASS") ?: "",
-                "charset" => "utf8mb4",
-                "secret" => getenv("SESSION_SECRET") ?: "",
+                "db_driver" => "mysql",
+                "db_host" => getenv("DB_HOST"),
+                "db_name" => getenv("DB_NAME"),
+                "db_user" => getenv("DB_USER") ?: "",
+                "db_pass" => getenv("DB_PASS") ?: "",
               ];
               $code = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($cfg, true) . ";\n";
               file_put_contents("_stage/api/config.php", $code);

@@ -276,7 +276,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     }
     $pdo->prepare('UPDATE settings SET gym_name=?, open_time=?, close_time=?, capacity=?, debounce_sec=?, forget_hours=?, updated_at=? WHERE id=1')
         ->execute([$gymName, $openTime, $closeTime, $capacity, $debounceSec, $forgetHours, now_iso()]);
-    add_audit($pdo, $user['name'], 'Ubah pengaturan', "$gymName ($openTime–$closeTime, kap. $capacity)");
+    add_audit($pdo, $user['name'], 'Ubah pengaturan', "$gymName ({$openTime}–{$closeTime}, kap. $capacity)");
     bump_rev($pdo);
     return ['data' => build_snapshot($pdo, $user)];
   }

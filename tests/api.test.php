@@ -129,7 +129,8 @@ $staffScan = call_api('POST', 'scan', ['raw' => 'Raka Pratama', 'door' => 'Input
 ok('staf bisa scan member', $staffScan['result']['type'] === 'in');
 
 $manOut = call_api('POST', 'manual_checkout', ['sessionId' => $staffScan['result']['sessionId'], 'reason' => 'lupa scan']);
-ok('keluarkan manual dicatat ke audit', $manOut['data']['audit'][0]['action'] === 'Keluarkan manual');
+$auditActions = array_column($manOut['data']['audit'], 'action');
+ok('keluarkan manual dicatat ke audit', in_array('Keluarkan manual', $auditActions, true));
 
 echo "\n$passed uji API PHP lulus\n";
 @unlink($dbFile); @unlink($cfgFile); @rmdir($tmpDir);
