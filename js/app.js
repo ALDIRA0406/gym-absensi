@@ -21,7 +21,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=10';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=11';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -104,6 +104,8 @@ function toggleTheme() {
   const d = getDb();
   const next = d.settings.theme === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
+  const mc = document.querySelector('meta[name="theme-color"]');
+  if (mc) mc.content = next === 'dark' ? '#15120e' : '#f5f2ed';
   saveTheme(next);
   if (!STORAGE_MODE.online) save();
   updateChrome();

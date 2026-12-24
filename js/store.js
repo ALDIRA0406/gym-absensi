@@ -346,8 +346,12 @@ export async function initStorage() {
           const cached = ls().getItem(CACHE_KEY);
           if (cached) db = JSON.parse(cached);
         } catch { /* abaikan */ }
-        const full = await apiFetch('state');
-        hydrateSnapshot(full.data, full.user);
+        if (st.data) {
+          hydrateSnapshot(st.data, st.user);
+        } else {
+          const full = await apiFetch('state');
+          hydrateSnapshot(full.data, full.user);
+        }
         startSyncLoop();
         flushOfflineQueue().catch(() => {});
       }
@@ -365,8 +369,12 @@ export async function setupOwner({ name, email, password, gymName }) {
   const res = await apiFetch('setup_owner', { method: 'POST', body: { name, email, password, gymName } });
   STORAGE_MODE.hasOwner = true;
   STORAGE_MODE.user = res.user;
-  const full = await apiFetch('state');
-  hydrateSnapshot(full.data, full.user);
+  if (res.data) {
+    hydrateSnapshot(res.data, res.user);
+  } else {
+    const full = await apiFetch('state');
+    hydrateSnapshot(full.data, full.user);
+  }
   startSyncLoop();
   return res.user;
 }
@@ -374,8 +382,12 @@ export async function setupOwner({ name, email, password, gymName }) {
 export async function login({ email, password }) {
   const res = await apiFetch('login', { method: 'POST', body: { email, password } });
   STORAGE_MODE.user = res.user;
-  const full = await apiFetch('state');
-  hydrateSnapshot(full.data, full.user);
+  if (res.data) {
+    hydrateSnapshot(res.data, res.user);
+  } else {
+    const full = await apiFetch('state');
+    hydrateSnapshot(full.data, full.user);
+  }
   startSyncLoop();
   flushOfflineQueue().catch(() => {});
   return res.user;

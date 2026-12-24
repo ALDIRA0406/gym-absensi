@@ -53,7 +53,12 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       $pdo = get_pdo();
       $hasOwner = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE role = 'owner'")->fetchColumn() > 0;
       $user = current_user($pdo);
-      return ['dbConfigured' => true, 'dbReady' => true, 'hasOwner' => $hasOwner, 'user' => $user, 'serverTime' => now_iso()];
+      $out = ['dbConfigured' => true, 'dbReady' => true, 'hasOwner' => $hasOwner, 'user' => $user, 'serverTime' => now_iso()];
+      if ($user) {
+        auto_close_stale($pdo);
+        $out['data'] = build_snapshot($pdo, $user);
+      }
+      return $out;
     } catch (Throwable $e) {
       return ['dbConfigured' => true, 'dbReady' => false, 'hasOwner' => false, 'user' => null];
     }
@@ -92,7 +97,8 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       throw $e;
     }
     create_user_session($pdo, $uid);
-    return ['user' => ['id' => $uid, 'name' => $name, 'email' => $email, 'role' => 'owner']];
+    $uOut = ['id' => $uid, 'name' => $name, 'email' => $email, 'role' => 'owner'];
+    return ['user' => $uOut, 'data' => build_snapshot($pdo, $uOut)];
   }
 
   if ($route === 'login' && $method === 'POST') {
@@ -110,7 +116,9 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     if ((int)$u['active'] !== 1) throw new HttpException(403, 'Akun ini dinonaktifkan oleh Owner.');
     clear_login_fail($pdo, $email);
     create_user_session($pdo, $u['id']);
-    return ['user' => ['id' => $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => $u['role']]];
+    auto_close_stale($pdo);
+    $uOut = ['id' => $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => $u['role']];
+    return ['user' => $uOut, 'data' => build_snapshot($pdo, $uOut)];
   }
 
   if ($route === 'logout' && $method === 'POST') {
