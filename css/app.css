@@ -273,6 +273,23 @@ body.auth-mode .page, html.boot-auth .page {
 .sync-warn { color: var(--warn); font-weight: 600; }
 .sync-bad { color: var(--bad); font-weight: 600; }
 
+/* ---------- Kiosk, pembayaran & aksi member ---------- */
+body.kiosk-mode .sidebar, body.kiosk-mode .topbar { display: none; }
+body.kiosk-mode .shell { grid-template-columns: 1fr; }
+body.kiosk-mode .page { max-width: 1120px; }
+.kiosk-bar { display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); flex-wrap: wrap; }
+body.kiosk-mode .kiosk-bar { display: flex; }
+.pay-box { border: 1px solid var(--line); border-radius: var(--r-sm); padding: 12px; background: var(--surface-2); display: grid; gap: 10px; }
+.check-inline { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; min-height: 24px; }
+.check-inline input[type="checkbox"] { width: 18px; height: 18px; min-height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+.photo-cur { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
+.receipt { border: 1px dashed var(--line); border-radius: var(--r-sm); padding: 14px; display: grid; gap: 8px; background: var(--surface-2); }
+.receipt dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; }
+.receipt dt { color: var(--muted); font-size: .9rem; }
+.receipt dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.pay-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pay-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface-2); font-size: .88rem; }
+
 /* ---------- Mobile ---------- */
 @media (max-width: 900px) {
   .layout-member, .layout-2col { grid-template-columns: 1fr; }
@@ -312,10 +329,13 @@ body.auth-mode .page, html.boot-auth .page {
 }
 @media (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
 
-/* ---------- Cetak kartu ---------- */
+/* ---------- Cetak kartu & struk ---------- */
 @media print {
   body * { visibility: hidden; }
   .print-area, .print-area * { visibility: visible; }
   .print-area { position: absolute; left: 0; top: 0; }
+  body.printing-receipt #dlg, body.printing-receipt #dlg * { visibility: visible; }
+  body.printing-receipt #dlg { position: static; border: 0; box-shadow: none; width: 100%; max-height: none; overflow: visible; }
+  body.printing-receipt #dlg .dialog-actions { display: none; }
   .card-id { border: 1px solid #000; }
 }

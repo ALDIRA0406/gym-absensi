@@ -4,20 +4,23 @@ import {
   getDb, save, saveTheme, load, onChange, newMember, findMemberById, findPlan, addAudit,
   replaceAll, resetAll, removeDemo, STORAGE_MODE, restoreCachedOnline, initStorage, setupOwner, login, logout,
   syncNow, scanRemote, manualCheckoutRemote, saveMemberRemote, extendMemberRemote,
+  deleteMemberRemote, deleteMemberLocal, rotateMemberQrRemote, rotateMemberQrLocal,
+  savePaymentRemote, recordPaymentLocal, deletePaymentRemote, deletePaymentLocal,
+  changePasswordRemote, resetStaffPasswordRemote, verifyPasswordRemote,
   saveSettingsRemote, savePlansRemote, createStaffRemote, toggleStaffRemote,
   seedDemoRemote, clearDemoRemote, importBackupRemote, getLocalLegacySnapshot,
 } from './store.js';
 import {
   esc, DAYS, MONTHS, fmtDate, fmtDateLong, timeStr, fmtDur, dateKey, parseDateKey, addDays, startOfDay, pad,
-  dayDiff, fmtDateTime, rupiah, initials,
+  dayDiff, fmtDateTime, rupiah, initials, waPhone,
 } from './util.js';
 import {
   processScan, autoCloseStale, openSessions, manualCheckout, sessionDuration, OUT_LABEL, extendMembership,
   membershipState, REASONS, openSessionOf,
 } from './attendance.js';
 import {
-  periodRange, sessionsIn, deniedIn, summarize, distribution, distributionQuestion, memberRecap, daysSinceLastVisit,
-  countableDuration,
+  periodRange, sessionsIn, deniedIn, paymentsIn, summarize, summarizePayments, distribution, distributionQuestion,
+  memberRecap, daysSinceLastVisit, countableDuration,
 } from './report.js';
 import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
@@ -109,6 +112,108 @@ function toggleTheme() {
   saveTheme(next);
   if (!STORAGE_MODE.online) save();
   updateChrome();
+}
+
+const PAY_METHODS = ['Tunai', 'QRIS', 'Transfer', 'Kartu', 'Gratis'];
+const PAY_KIND_LABEL = { new: 'Daftar baru', extend: 'Perpanjang', manual: 'Manual' };
+const KIOSK_KEY = 'gymabsensi.kiosk';
+
+function isKiosk() {
+  try { return sessionStorage.getItem(KIOSK_KEY) === '1'; } catch { return false; }
+}
+function setKiosk(on) {
+  try {
+    if (on) sessionStorage.setItem(KIOSK_KEY, '1');
+    else sessionStorage.removeItem(KIOSK_KEY);
+  } catch { /* abaikan */ }
+  document.body.classList.remove('nav-open');
+  document.body.classList.toggle('kiosk-mode', !!on);
+}
+
+function buildMemberWaUrl(member, now = new Date()) {
+  const num = waPhone(member.phone);
+  if (!num) return '';
+  const gymName = getDb().settings.gymName || 'Vano Gym';
+  const st = membershipState(member, now);
+  let statusLine = `Status: *Aktif* (${planLabel(member)}, s.d. ${expiryText(member, now)}).`;
+  if (member.status === 'frozen') statusLine = 'Status keanggotaan: *Cuti*.';
+  else if (member.status === 'inactive') statusLine = 'Status keanggotaan: *Nonaktif*.';
+  else if (member.status === 'blacklist') statusLine = 'Status keanggotaan: *Diblokir*.';
+  else if (!st.ok) statusLine = st.code === 'expired'
+    ? `Masa aktif paket Anda telah berakhir pada *${fmtDate(parseDateKey(member.end))}*. Yuk perpanjang lagi di resepsionis!`
+    : 'Status: *Belum memiliki paket aktif*.';
+  else if (st.daysLeft <= 7) statusLine = `Pengingat: paket *${planLabel(member)}* Anda berakhir *${st.daysLeft === 0 ? 'hari ini' : `dalam ${st.daysLeft} hari (${fmtDate(parseDateKey(member.end))})`}*.`;
+  const msg = `Halo *${member.name}*,\n\nInformasi kartu member *${gymName}*:\n• Kode Member: *${member.code}*\n• ${statusLine}\n\nTunjukkan kartu QR Anda saat masuk dan keluar gym. Terima kasih!`;
+  return `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+}
+
+function openReceiptDialog(pay, member) {
+  const d = getDb();
+  const t = new Date(pay.paidAt);
+  const wa = member ? waPhone(member.phone) : '';
+  const summaryText = `Struk ${d.settings.gymName}\nTanggal: ${fmtDateTime(t)}\nMember: ${member?.name ?? '—'} (${member?.code ?? '—'})\nPaket: ${pay.planName || '—'} (${PAY_KIND_LABEL[pay.kind] ?? pay.kind})\nNominal: ${rupiah(pay.amount)} (${pay.method})\nKasir: ${pay.staff || '—'}`;
+  const dlg = openDialog(
+    `<h2>Bukti Pembayaran</h2>
+     <div class="receipt">
+       <strong>${esc(d.settings.gymName)}</strong>
+       <span class="muted">${fmtDateTime(t)}</span>
+       <dl>
+         <dt>Member</dt><dd>${esc(member?.name ?? '—')} (${esc(member?.code ?? '—')})</dd>
+         <dt>Paket</dt><dd>${esc(pay.planName || '—')} · ${esc(PAY_KIND_LABEL[pay.kind] ?? pay.kind)}</dd>
+         <dt>Nominal</dt><dd>${rupiah(pay.amount)}</dd>
+         <dt>Metode</dt><dd>${esc(pay.method || 'Tunai')}</dd>
+         <dt>Kasir</dt><dd>${esc(pay.staff || '—')}</dd>
+         ${pay.note ? `<dt>Catatan</dt><dd>${esc(pay.note)}</dd>` : ''}
+       </dl>
+     </div>
+     <div class="dialog-actions">
+       <button class="btn" type="button" data-close>Tutup</button>
+       ${wa ? `<a class="btn" href="https://wa.me/${wa}?text=${encodeURIComponent(summaryText)}" target="_blank" rel="noopener">Kirim WA</a>` : ''}
+       <button class="btn primary" type="button" id="print-receipt">Cetak struk</button>
+     </div>`,
+    (_fd, close) => close()
+  );
+  $('#print-receipt', dlg)?.addEventListener('click', () => {
+    document.body.classList.add('printing-receipt');
+    try { window.print(); } finally { setTimeout(() => document.body.classList.remove('printing-receipt'), 400); }
+  });
+}
+
+function changePasswordHtml() {
+  return `
+    <form id="f-chpass" style="display:grid;gap:12px;border-top:1px solid var(--line);padding-top:14px">
+      <h3>Ubah password akun saya</h3>
+      <div class="grid-3">
+        <label class="field">Password saat ini<input name="cur" type="password" required autocomplete="current-password"></label>
+        <label class="field">Password baru<input name="next" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
+        <label class="field">Ulangi password baru<input name="next2" type="password" required minlength="6" autocomplete="new-password"></label>
+      </div>
+      <div><button class="btn" type="submit">Simpan password baru</button></div>
+    </form>`;
+}
+
+function bindPasswordChangeForm(form) {
+  if (!form) return;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    const cur = String(fd.get('cur') || '');
+    const next = String(fd.get('next') || '');
+    const next2 = String(fd.get('next2') || '');
+    if (next.length < 6) { toast('Password baru minimal 6 karakter.'); return; }
+    if (next !== next2) { toast('Konfirmasi password baru tidak cocok.'); return; }
+    const btn = $('[type=submit]', form);
+    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    try {
+      await changePasswordRemote(cur, next);
+      form.reset();
+      toast('Password akun berhasil diubah.');
+    } catch (err) {
+      toast(`Gagal ubah password: ${err.message}`, 5000);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Simpan password baru';
+    }
+  });
 }
 
 function renderAuthCard(title, sub, bodyHtml) {
@@ -244,6 +349,7 @@ async function route() {
   document.documentElement.classList.remove('boot-auth');
 
   if (STORAGE_MODE.online && (!STORAGE_MODE.dbConfigured || !STORAGE_MODE.dbReady)) {
+    setKiosk(false);
     document.body.classList.add('auth-mode');
     document.title = `Koneksi Database · ${getDb().settings.gymName}`;
     viewDbPending();
@@ -251,6 +357,7 @@ async function route() {
     return;
   }
   if (STORAGE_MODE.online && !STORAGE_MODE.hasOwner) {
+    setKiosk(false);
     document.body.classList.add('auth-mode');
     document.title = `Buat Akun Pemilik · ${getDb().settings.gymName}`;
     viewSetupOwner();
@@ -258,6 +365,7 @@ async function route() {
     return;
   }
   if (STORAGE_MODE.online && !STORAGE_MODE.user) {
+    setKiosk(false);
     document.body.classList.add('auth-mode');
     document.title = `Masuk · ${getDb().settings.gymName}`;
     viewLogin();
@@ -267,6 +375,7 @@ async function route() {
 
   document.body.classList.remove('auth-mode');
   const { name, arg } = parseHash();
+  document.body.classList.toggle('kiosk-mode', name === 'checkin' && isKiosk());
   document.title = `${TITLES[name]} · ${getDb().settings.gymName}`;
   renderNav(name === 'member' ? 'members' : name);
   VIEWS[name](arg);
@@ -353,9 +462,19 @@ function viewCheckin() {
   const d = getDb();
   const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   view.innerHTML = `
+    <div class="kiosk-bar">
+      <div class="row" style="gap:10px">
+        <img src="img/icon-180.png?v=13" alt="" width="28" height="28" style="border-radius:5px">
+        <div><strong>Mode Kiosk · ${esc(d.settings.gymName)}</strong><div class="muted" style="font-size:.82rem">Layar check-in QR terkunci untuk meja depan</div></div>
+      </div>
+      <button class="btn small" id="kiosk-exit" type="button">Keluar Kiosk</button>
+    </div>
     <div class="page-head">
       <div class="grow"><h1>Check-in</h1><p>Scan QR kartu member. Scan pertama dicatat MASUK, scan berikutnya KELUAR.</p></div>
-      <div class="occupancy" id="occ" aria-live="polite"></div>
+      <div class="row" style="gap:12px">
+        <div class="occupancy" id="occ" aria-live="polite"></div>
+        <button class="btn" id="kiosk-btn" type="button" title="Kunci tampilan ke layar scan QR">Mode Kiosk</button>
+      </div>
     </div>
     <div id="checkin-notices"></div>
     <div class="checkin">
@@ -679,6 +798,32 @@ function viewCheckin() {
     }
   });
 
+  $('#kiosk-btn').addEventListener('click', () => {
+    setKiosk(true);
+    toast('Mode Kiosk aktif. Menu admin terkunci.');
+  });
+  $('#kiosk-exit').addEventListener('click', async () => {
+    if (!STORAGE_MODE.online) {
+      if (await confirmDialog({ title: 'Keluar Mode Kiosk?', body: 'Tampilkan kembali menu admin penuh?', confirmLabel: 'Keluar Kiosk' })) {
+        setKiosk(false);
+        toast('Mode Kiosk dimatikan.');
+      }
+      return;
+    }
+    openDialog(
+      `<h2>Keluar Mode Kiosk</h2>
+       <p class="muted">Masukkan password akun <b>${esc(STORAGE_MODE.user?.name ?? 'petugas')}</b> untuk membuka kembali menu admin.</p>
+       <label class="field">Password akun<input name="password" type="password" required autocomplete="current-password"></label>
+       <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Buka menu</button></div>`,
+      async (fd, close) => {
+        await verifyPasswordRemote(String(fd.get('password') || ''));
+        setKiosk(false);
+        close();
+        toast('Mode Kiosk dimatikan.');
+      }
+    );
+  });
+
   const timer = setInterval(() => {
     if (!STORAGE_MODE.online && autoCloseStale()) { renderOcc(); renderRecent(); }
   }, 30000);
@@ -754,28 +899,84 @@ function memberFormHtml(m = {}) {
   const d = getDb();
   return `
     <h2>${m.id ? 'Ubah data member' : 'Member baru'}</h2>
+    <div class="notice warn" id="dup-warn" hidden></div>
     <div class="grid-2">
       <label class="field">Nama lengkap<input name="name" type="text" required value="${esc(m.name ?? '')}" placeholder="Nama Member" autocomplete="off"></label>
       <label class="field">No. HP<input name="phone" type="tel" value="${esc(m.phone ?? '')}" placeholder="08xxxxxxxxxx"></label>
       <label class="field">Jenis kelamin<select name="gender"><option value="">—</option>${['Laki-laki', 'Perempuan'].map((g) => `<option ${m.gender === g ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
       <label class="field">Status<select name="status">${[['active', 'Aktif'], ['frozen', 'Cuti'], ['inactive', 'Nonaktif'], ['blacklist', 'Blacklist']].map(([v, l]) => `<option value="${v}" ${(m.status ?? 'active') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="field">Paket<select name="planId" id="f-plan"><option value="">Belum ada paket</option>${d.plans.map((p) => `<option value="${p.id}" ${m.planId === p.id ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)</option>`).join('')}</select></label>
+      <label class="field">Paket<select name="planId" id="f-plan"><option value="">Belum ada paket</option>${d.plans.map((p) => `<option value="${p.id}" ${m.planId === p.id ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
       <label class="field">Mulai<input name="start" id="f-start" type="date" value="${m.start ?? ''}" ></label>
       <label class="field">Berakhir<input name="end" id="f-end" type="date" value="${m.end ?? ''}"><span class="hint">Terisi otomatis dari paket, bisa diubah.</span></label>
       <label class="field">Foto<input name="photo" type="file" accept="image/*"><span class="hint">Foto tampil besar saat check-in untuk mencegah titip kartu.</span></label>
     </div>
+    ${m.photo ? `<div class="photo-cur"><img class="avatar sm" src="${m.photo}" alt=""><label class="check-inline"><input type="checkbox" name="clearPhoto" value="1"><span>Hapus foto saat ini</span></label></div>` : ''}
+    ${!m.id ? `
+    <div class="pay-box" id="new-pay-box">
+      <label class="check-inline"><input type="checkbox" name="recordPayment" id="f-rec-pay" value="1"><span>Catat pembayaran paket sekaligus</span></label>
+      <div class="grid-2" id="f-pay-fields" hidden>
+        <label class="field">Nominal bayar (Rp)<input name="payAmount" id="f-pay-amt" type="number" min="0" value="0"></label>
+        <label class="field">Metode bayar<select name="payMethod">${PAY_METHODS.map((x) => `<option>${x}</option>`).join('')}</select></label>
+      </div>
+      <label class="field" id="f-pay-note-wrap" hidden>Catatan pembayaran<input name="payNote" type="text" placeholder="Opsional"></label>
+    </div>` : ''}
     <label class="field">Catatan<textarea name="note" placeholder="Opsional">${esc(m.note ?? '')}</textarea></label>
     <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Simpan</button></div>`;
 }
 
-function bindMemberForm(form) {
+function bindMemberForm(form, existingId = null) {
   const plan = $('#f-plan', form), start = $('#f-start', form), end = $('#f-end', form);
+  const nameIn = $('[name=name]', form), phoneIn = $('[name=phone]', form), dupWarn = $('#dup-warn', form);
+  const recPay = $('#f-rec-pay', form), payAmt = $('#f-pay-amt', form), payFields = $('#f-pay-fields', form), payNoteWrap = $('#f-pay-note-wrap', form);
   let endTouched = !!end.value;
+  let payTouched = false;
+
+  const checkDup = () => {
+    const nm = nameIn.value.trim().toLowerCase();
+    const phRaw = phoneIn.value.replace(/\D+/g, '');
+    const phWa = waPhone(phoneIn.value);
+    const hits = getDb().members.filter((m) => {
+      if (existingId && m.id === existingId) return false;
+      const sameName = nm.length >= 2 && m.name.trim().toLowerCase() === nm;
+      const mWa = waPhone(m.phone);
+      const mRaw = String(m.phone || '').replace(/\D+/g, '');
+      const samePhone = (phWa && mWa && phWa === mWa) || (phRaw.length >= 7 && mRaw === phRaw);
+      return sameName || samePhone;
+    });
+    if (hits.length) {
+      dupWarn.innerHTML = `<b>Potensi data ganda:</b> Sudah ada member ${hits.slice(0, 3).map((x) => `${esc(x.name)} (${esc(x.code)})`).join(', ')}. Pastikan bukan input ganda.`;
+      dupWarn.hidden = false;
+    } else {
+      dupWarn.hidden = true;
+    }
+  };
+  nameIn.addEventListener('input', checkDup);
+  phoneIn.addEventListener('input', checkDup);
+
+  const syncPayVisibility = () => {
+    if (!recPay) return;
+    const on = recPay.checked;
+    payFields.hidden = !on;
+    payNoteWrap.hidden = !on;
+  };
+  if (recPay) {
+    recPay.addEventListener('change', () => { payTouched = true; syncPayVisibility(); });
+    syncPayVisibility();
+  }
+
   end.addEventListener('input', () => (endTouched = true));
   const recompute = () => {
     const p = findPlan(plan.value);
     if (p && !start.value) start.value = dateKey(new Date());
     if (p && start.value && !endTouched) end.value = dateKey(addDays(parseDateKey(start.value), p.days - 1));
+    if (recPay && payAmt && p) {
+      payAmt.value = p.price ?? 0;
+      if (!payTouched) recPay.checked = (p.price ?? 0) > 0;
+      syncPayVisibility();
+    } else if (recPay && !p && !payTouched) {
+      recPay.checked = false;
+      syncPayVisibility();
+    }
   };
   plan.addEventListener('change', () => { endTouched = false; recompute(); });
   start.addEventListener('change', recompute);
@@ -784,6 +985,7 @@ function bindMemberForm(form) {
 async function saveMemberFromForm(fd, existing) {
   const name = String(fd.get('name')).trim();
   if (!name) throw new Error('Nama wajib diisi.');
+  const clearPhoto = fd.get('clearPhoto') === '1';
   const fields = {
     name,
     phone: String(fd.get('phone') || '').trim(),
@@ -797,20 +999,34 @@ async function saveMemberFromForm(fd, existing) {
   if (fields.start && fields.end && fields.end < fields.start) throw new Error('Tanggal berakhir tidak boleh sebelum tanggal mulai.');
   if ((fields.start && !fields.end) || (!fields.start && fields.end)) throw new Error('Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
   const file = fd.get('photo');
-  if (file && file.size) fields.photo = await resizePhoto(file);
+  if (clearPhoto) fields.clearPhoto = true;
+  else if (file && file.size) fields.photo = await resizePhoto(file);
+
+  const recordPayment = !existing && fd.get('recordPayment') === '1';
+  const payAmount = Math.max(0, Number(fd.get('payAmount') || 0));
+  const payMethod = String(fd.get('payMethod') || 'Tunai');
+  const payNote = String(fd.get('payNote') || '').trim();
+
   if (STORAGE_MODE.online) {
-    return await saveMemberRemote(fields, existing?.id ?? '');
+    const payload = recordPayment ? { ...fields, recordPayment: true, amount: payAmount, payMethod, payNote } : fields;
+    return await saveMemberRemote(payload, existing?.id ?? '');
   }
   let m;
   if (existing) {
+    if (clearPhoto) existing.photo = null;
+    delete fields.clearPhoto;
     Object.assign(existing, fields);
     m = existing;
     addAudit('Ubah member', `${m.code} ${m.name}`);
   } else {
+    delete fields.clearPhoto;
     m = newMember(fields);
     addAudit('Member baru', `${m.code} ${m.name}`);
   }
   save();
+  if (recordPayment) {
+    recordPaymentLocal({ memberId: m.id, planId: m.planId, amount: payAmount, method: payMethod, kind: 'new', note: payNote });
+  }
   return m;
 }
 
@@ -892,6 +1108,7 @@ function viewMember(id) {
     return;
   }
   const d = getDb();
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   const now = new Date();
   const sessions = d.sessions.filter((s) => s.memberId === m.id);
   const total = summarize(sessions);
@@ -899,6 +1116,8 @@ function viewMember(id) {
   const inside = openSessionOf(m.id);
   const hist = [...sessions].reverse().slice(0, 100);
   const den = d.denied.filter((x) => x.memberId === m.id).slice(-20).reverse();
+  const pays = (d.payments || []).filter((p) => p.memberId === m.id).slice().reverse();
+  const totalPaid = pays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
   view.innerHTML = `
     <div class="page-head">
@@ -906,6 +1125,7 @@ function viewMember(id) {
       <div class="row">
         <button class="btn" id="edit" type="button">Ubah data</button>
         <button class="btn primary" id="extend" type="button">Perpanjang paket</button>
+        ${isOwner ? `<button class="btn danger" id="del-member" type="button">Hapus</button>` : ''}
       </div>
     </div>
     <div class="layout-member">
@@ -920,8 +1140,13 @@ function viewMember(id) {
             </div>
           </div>
         </div>
-        <div class="row"><button class="btn" id="print" type="button">Cetak kartu</button><button class="btn" id="dl-qr" type="button">Unduh QR (.png)</button></div>
-        <p class="muted">QR berisi kode acak, bukan nomor urut, sehingga tidak bisa ditebak.</p>
+        <div class="row">
+          <button class="btn" id="print" type="button">Cetak kartu</button>
+          <button class="btn" id="dl-qr" type="button">Unduh QR (.png)</button>
+          <button class="btn" id="rotate-qr" type="button">Ganti kode QR</button>
+          <button class="btn" id="wa-member" type="button">Kirim WhatsApp</button>
+        </div>
+        <p class="muted">QR berisi kode acak, bukan nomor urut, sehingga tidak bisa ditebak. Gunakan "Ganti kode QR" jika kartu hilang.</p>
       </div>
       <div style="display:grid;gap:16px">
         <section class="panel"><div class="panel-body">
@@ -931,6 +1156,7 @@ function viewMember(id) {
             <dt class="muted">Masa aktif</dt><dd style="margin:0">${m.start ? fmtDate(parseDateKey(m.start)) : '—'} s.d. ${esc(expiryText(m, now))}</dd>
             <dt class="muted">No. HP</dt><dd style="margin:0">${esc(m.phone || '—')}</dd>
             <dt class="muted">Terdaftar</dt><dd style="margin:0">${fmtDate(new Date(m.createdAt))}</dd>
+            <dt class="muted">Total bayar</dt><dd style="margin:0">${pays.length ? `${rupiah(totalPaid)} (${pays.length} transaksi)` : '—'}</dd>
             <dt class="muted">Catatan</dt><dd style="margin:0">${esc(m.note || '—')}</dd>
           </dl>
         </div></section>
@@ -940,6 +1166,12 @@ function viewMember(id) {
           <div><dt>Rata-rata durasi</dt><dd>${total.avgMs != null ? fmtDur(total.avgMs) : '—'}</dd></div>
           <div><dt>Terakhir hadir</dt><dd>${last == null ? '—' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</dd></div>
         </dl>
+        <section class="panel">
+          <div class="panel-head"><h2>Riwayat pembayaran</h2><button class="btn small" id="add-pay" type="button">+ Catat bayar</button></div>
+          <div class="table-wrap" id="member-pays">${pays.length ? `<table><thead><tr><th>Tanggal</th><th>Paket</th><th>Jenis</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th><th></th></tr></thead><tbody>${pays
+            .map((p) => { const t = new Date(p.paidAt); return `<tr><td>${fmtDate(t)}</td><td>${esc(p.planName || '—')}</td><td>${esc(PAY_KIND_LABEL[p.kind] ?? p.kind)}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td><td class="r"><button class="btn small" type="button" data-receipt="${esc(p.id)}">Struk</button>${isOwner ? ` <button class="btn small danger" type="button" data-del-pay="${esc(p.id)}">Hapus</button>` : ''}</td></tr>`; })
+            .join('')}</tbody></table>` : `<div class="empty"><strong>Belum ada catatan pembayaran.</strong><p>Pembayaran otomatis tercatat saat perpanjang paket atau klik "+ Catat bayar".</p></div>`}</div>
+        </section>
         <section class="panel">
           <div class="panel-head"><h2>Riwayat keluar-masuk</h2><span class="muted">${sessions.length ? `100 sesi terbaru dari ${sessions.length}` : ''}</span></div>
           <div class="table-wrap">${hist.length ? `<table><thead><tr><th>Tanggal</th><th>Hari</th><th>Masuk</th><th>Keluar</th><th>Durasi</th><th>Cara keluar</th></tr></thead><tbody>${hist
@@ -955,6 +1187,39 @@ function viewMember(id) {
     try { downloadQrPng(m, d.settings.gymName); toast(`Gambar QR-${m.code}.png diunduh.`); }
     catch (err) { toast(err.message); }
   });
+  $('#wa-member').addEventListener('click', () => {
+    const url = buildMemberWaUrl(m, new Date());
+    if (!url) { toast('Nomor HP belum diisi atau tidak valid. Klik Ubah data untuk mengisi No. HP.'); return; }
+    window.open(url, '_blank', 'noopener');
+  });
+  $('#rotate-qr').addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: `Ganti kode QR ${m.name}?`,
+      body: 'Kode QR pada kartu lama langsung tidak berlaku lagi. Unduh/cetak ulang kartu baru setelah ini.',
+      danger: true,
+      confirmLabel: 'Buat ulang QR',
+    });
+    if (!ok) return;
+    if (STORAGE_MODE.online) await rotateMemberQrRemote(m.id);
+    else rotateMemberQrLocal(m.id);
+    toast('Kode QR diperbarui. Kartu lama kini nonaktif.');
+    route();
+  });
+  if (isOwner) {
+    $('#del-member')?.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: `Hapus member ${m.name} (${m.code})?`,
+        body: 'Data member beserta seluruh riwayat kunjungan dan pembayarannya akan dihapus permanen. Gunakan status <b>Nonaktif</b> jika hanya ingin menghentikan akses tanpa menghapus riwayat.',
+        danger: true,
+        confirmLabel: 'Ya, hapus permanen',
+      });
+      if (!ok) return;
+      if (STORAGE_MODE.online) await deleteMemberRemote(m.id);
+      else deleteMemberLocal(m.id);
+      toast(`Member ${m.name} dihapus.`);
+      location.hash = '#/members';
+    });
+  }
   $('#edit').addEventListener('click', () => {
     const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
       await saveMemberFromForm(fd, m);
@@ -962,22 +1227,88 @@ function viewMember(id) {
       toast('Data member disimpan.');
       route();
     });
-    bindMemberForm($('form', dlg));
+    bindMemberForm($('form', dlg), m.id);
+  });
+  $('#add-pay').addEventListener('click', () => {
+    const curPlan = findPlan(m.planId) || d.plans[0];
+    const dlg = openDialog(
+      `<h2>Catat Pembayaran · ${esc(m.name)}</h2>
+       <div class="grid-2">
+         <label class="field">Untuk paket<select name="planId" id="pay-plan">${d.plans.map((p) => `<option value="${p.id}" ${p.id === (m.planId || curPlan?.id) ? 'selected' : ''}>${esc(p.name)}${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}<option value="">Lainnya / Administrasi</option></select></label>
+         <label class="field">Nominal (Rp)<input name="amount" id="pay-amt" type="number" min="0" required value="${curPlan?.price ?? 0}"></label>
+         <label class="field">Metode bayar<select name="method">${PAY_METHODS.map((x) => `<option>${x}</option>`).join('')}</select></label>
+         <label class="field">Catatan<input name="note" type="text" placeholder="Opsional"></label>
+       </div>
+       <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Simpan pembayaran</button></div>`,
+      async (fd, close) => {
+        const pid = String(fd.get('planId') || '') || null;
+        const pl = pid ? findPlan(pid) : null;
+        const amt = Math.max(0, Number(fd.get('amount') || 0));
+        const method = String(fd.get('method') || 'Tunai');
+        const note = String(fd.get('note') || '').trim();
+        if (STORAGE_MODE.online) {
+          await savePaymentRemote({ memberId: m.id, planId: pid, planName: pl?.name || 'Lainnya', amount: amt, method, note });
+        } else {
+          recordPaymentLocal({ memberId: m.id, planId: pid, planName: pl?.name || 'Lainnya', amount: amt, method, kind: 'manual', note });
+        }
+        close();
+        toast('Pembayaran dicatat.');
+        route();
+      }
+    );
+    $('#pay-plan', dlg)?.addEventListener('change', (e) => {
+      const pl = findPlan(e.target.value);
+      if (pl && pl.price != null) $('#pay-amt', dlg).value = pl.price;
+    });
+  });
+  $('#member-pays').addEventListener('click', async (e) => {
+    const recBtn = e.target.closest('[data-receipt]');
+    if (recBtn) {
+      const pay = pays.find((p) => p.id === recBtn.dataset.receipt);
+      if (pay) openReceiptDialog(pay, m);
+      return;
+    }
+    const delBtn = e.target.closest('[data-del-pay]');
+    if (delBtn && isOwner) {
+      const pay = pays.find((p) => p.id === delBtn.dataset.delPay);
+      if (!pay) return;
+      if (await confirmDialog({ title: 'Hapus catatan pembayaran?', body: `${rupiah(pay.amount)} (${pay.method}) akan dihapus dari riwayat.`, danger: true, confirmLabel: 'Hapus' })) {
+        if (STORAGE_MODE.online) await deletePaymentRemote(pay.id);
+        else deletePaymentLocal(pay.id);
+        toast('Pembayaran dihapus.');
+        route();
+      }
+    }
   });
   $('#extend').addEventListener('click', () => {
-    openDialog(
+    const selPlan = findPlan(m.planId) || d.plans[0];
+    const initPrice = selPlan?.price ?? 0;
+    const dlg = openDialog(
       `<h2>Perpanjang paket ${esc(m.name)}</h2>
        <p class="muted">Jika paket masih aktif, masa baru dihitung mulai sehari setelah tanggal berakhir. Jika sudah berakhir, dihitung mulai hari ini.</p>
-       <label class="field">Pilih paket<select name="planId" required>${d.plans.map((p) => `<option value="${p.id}" ${p.id === m.planId ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
+       <label class="field">Pilih paket<select name="planId" id="ext-plan" required>${d.plans.map((p) => `<option value="${p.id}" ${p.id === m.planId ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
+       <div class="pay-box">
+         <label class="check-inline"><input type="checkbox" name="recordPayment" id="ext-rec" value="1" ${initPrice > 0 ? 'checked' : ''}><span>Catat pembayaran perpanjangan</span></label>
+         <div class="grid-2" id="ext-pay-fields" ${initPrice > 0 ? '' : 'hidden'}>
+           <label class="field">Nominal (Rp)<input name="amount" id="ext-amt" type="number" min="0" value="${initPrice}"></label>
+           <label class="field">Metode<select name="method">${PAY_METHODS.map((x) => `<option>${x}</option>`).join('')}</select></label>
+         </div>
+         <label class="field" id="ext-note-wrap" ${initPrice > 0 ? '' : 'hidden'}>Catatan bayar<input name="payNote" type="text" placeholder="Opsional"></label>
+       </div>
        <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Perpanjang</button></div>`,
       async (fd, close) => {
         const p = findPlan(String(fd.get('planId')));
         if (!p) throw new Error('Pilih paket.');
+        const recordPayment = fd.get('recordPayment') === '1';
+        const amount = Math.max(0, Number(fd.get('amount') || 0));
+        const method = String(fd.get('method') || 'Tunai');
+        const payNote = String(fd.get('payNote') || '').trim();
         let endYmd;
         if (STORAGE_MODE.online) {
-          endYmd = await extendMemberRemote(m.id, p.id);
+          endYmd = await extendMemberRemote(m.id, p.id, recordPayment ? { recordPayment: true, amount, method, payNote } : null);
         } else {
           extendMembership(m, p);
+          if (recordPayment) recordPaymentLocal({ memberId: m.id, planId: p.id, planName: p.name, amount, method, kind: 'extend', note: payNote });
           endYmd = m.end;
         }
         close();
@@ -985,6 +1316,15 @@ function viewMember(id) {
         route();
       }
     );
+    const extRec = $('#ext-rec', dlg), extAmt = $('#ext-amt', dlg), extFields = $('#ext-pay-fields', dlg), extNote = $('#ext-note-wrap', dlg);
+    let recTouched = false;
+    const syncExtPay = () => { extFields.hidden = !extRec.checked; extNote.hidden = !extRec.checked; };
+    extRec.addEventListener('change', () => { recTouched = true; syncExtPay(); });
+    $('#ext-plan', dlg).addEventListener('change', (e) => {
+      const p = findPlan(e.target.value);
+      extAmt.value = p?.price ?? 0;
+      if (!recTouched) { extRec.checked = (p?.price ?? 0) > 0; syncExtPay(); }
+    });
   });
   let renderedRev = STORAGE_MODE.rev;
   onSyncView = () => {
@@ -1081,7 +1421,7 @@ function viewReports() {
     <section class="panel" style="margin-top:20px">
       <div class="panel-head"><h2>Unduh Excel</h2></div>
       <div class="panel-body" style="display:grid;gap:12px">
-        <p>File Excel berisi: <b>Log Kunjungan</b> (nama, tanggal, jam masuk, jam keluar, durasi), <b>Penolakan</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>. Total kunjungan memakai rumus dari log, jadi selalu cocok dengan data mentah.</p>
+        <p>File Excel berisi: <b>Log Kunjungan</b> (nama, tanggal, jam masuk, jam keluar, durasi), <b>Penolakan</b>, <b>Pembayaran</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>. Total kunjungan memakai rumus dari log, jadi selalu cocok dengan data mentah.</p>
         <div class="row">
           <label class="field" style="width:140px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
           <button class="btn primary" id="xl" type="button" style="align-self:flex-end">Unduh Excel (.xlsx)</button>
@@ -1096,11 +1436,21 @@ function viewReports() {
     $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === repState.kind)));
     const ses = sessionsIn(r.from, r.to);
     const den = deniedIn(r.from, r.to);
+    const pays = paymentsIn(r.from, r.to);
+    const paySm = summarizePayments(pays);
     const sm = summarize(ses);
     const dist = distribution(repState.kind, r, ses);
     const max = Math.max(1, ...dist.map((x) => x.count));
     const top = memberRecap(ses).filter((x) => x.visits > 0).slice(0, 5);
     const hasData = ses.length > 0;
+    const payHtml = pays.length ? `
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>Pendapatan periode ini</h3><strong>${rupiah(paySm.totalAmount)} · ${paySm.count} transaksi</strong></div>
+        <div class="panel-body" style="display:grid;gap:12px">
+          <div class="pay-pills">${Object.entries(paySm.byMethod).map(([mth, amt]) => `<span class="pay-pill"><span>${esc(mth)}</span><b>${rupiah(amt)}</b></span>`).join('')}</div>
+          <div class="table-wrap" style="max-height:280px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Paket</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th></tr></thead><tbody>${[...pays].reverse().slice(0, 30).map((p) => { const t = new Date(p.paidAt); const mb = findMemberById(p.memberId); return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${esc(mb?.name ?? '?')}</td><td>${esc(p.planName || '—')}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td></tr>`; }).join('')}</tbody></table></div>
+        </div>
+      </section>` : '';
 
     $('#rep').innerHTML = `
       <h2 style="margin-bottom:10px">${esc(r.label)}</h2>
@@ -1112,6 +1462,7 @@ function viewReports() {
         <div><dt>Puncak di dalam</dt><dd>${sm.peak} <small>orang</small></dd></div>
         <div><dt>Jam tersibuk</dt><dd>${sm.busiestHour != null ? `${pad(sm.busiestHour)}.00` : '—'}</dd></div>
         <div><dt>Ditolak</dt><dd>${den.length}</dd></div>
+        <div><dt>Pendapatan</dt><dd>${rupiah(paySm.totalAmount)}</dd></div>
       </dl>
       <p class="muted" style="margin-top:6px">Rata-rata durasi tidak menghitung ${sm.auto} sesi yang ditutup otomatis${sm.stillInside ? ` dan ${sm.stillInside} yang masih di dalam` : ''}.</p>
       <section class="panel" style="margin-top:16px">
@@ -1121,7 +1472,8 @@ function viewReports() {
       <div class="layout-2col" style="margin-top:16px">
         <section class="panel"><div class="panel-head"><h3>Paling sering hadir</h3></div><div class="table-wrap"><table><thead><tr><th>Member</th><th class="r">Hadir</th><th class="r">Jam latihan</th></tr></thead><tbody>${top.map((x) => `<tr><td>${esc(x.member.name)}</td><td class="r">${x.visits}</td><td class="r">${fmtDur(x.ms)}</td></tr>`).join('')}</tbody></table></div></section>
         <section class="panel"><div class="panel-head"><h3>Kunjungan pada periode ini</h3><span class="muted">${ses.length > 60 ? '60 terbaru dari ' + ses.length : ses.length + ' sesi'}</span></div><div class="table-wrap" style="max-height:420px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Masuk</th><th>Keluar</th><th>Durasi</th></tr></thead><tbody>${[...ses].reverse().slice(0, 60).map((s) => { const t = new Date(s.in); const m = findMemberById(s.memberId); const du = countableDuration(s); return `<tr><td>${fmtDate(t)}</td><td>${esc(m?.name ?? '?')}</td><td>${timeStr(t)}</td><td>${s.out ? timeStr(new Date(s.out)) : '—'}</td><td>${s.outType === 'auto' ? '<span class="muted">Otomatis</span>' : du != null ? fmtDur(du) : '—'}</td></tr>`; }).join('')}</tbody></table></div></section>
-      </div>` : `<div class="panel"><div class="empty"><strong>Belum ada kunjungan pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK di halaman Check-in. Untuk mencoba tampilan laporan, isi data demo di Pengaturan.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/settings">Pengaturan</a></div></div></div>`}`;
+      </div>` : `<div class="panel"><div class="empty"><strong>Belum ada kunjungan pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK di halaman Check-in. Untuk mencoba tampilan laporan, isi data demo di Pengaturan.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/settings">Pengaturan</a></div></div></div>`}
+      ${payHtml}`;
   };
   render();
   onSyncView = () => {
@@ -1181,12 +1533,13 @@ function viewSettings() {
     view.innerHTML = `
       <div class="page-head"><div class="grow"><h1>Pengaturan</h1><p>Informasi akun petugas dan sinkronisasi database online.</p></div></div>
       <div style="display:grid;gap:18px;max-width:720px">
-        <section class="panel"><div class="panel-head"><h2>Akun aktif</h2></div><div class="panel-body" style="display:grid;gap:12px">
+        <section class="panel"><div class="panel-head"><h2>Akun aktif</h2></div><div class="panel-body" style="display:grid;gap:14px">
           <dl class="defs">
             <dt class="muted">Nama</dt><dd>${esc(user?.name ?? s.staffName)}</dd>
             <dt class="muted">Username / Email</dt><dd>${esc(user?.email ?? '—')}</dd>
             <dt class="muted">Peran</dt><dd><span class="chip">Staf / Kasir</span></dd>
           </dl>
+          ${changePasswordHtml()}
           <div><button class="btn danger" id="settings-logout" type="button">Keluar akun</button></div>
         </div></section>
         <div class="notice">Pengaturan jam operasional, paket keanggotaan, pengelolaan akun staf, dan pemulihan database hanya dapat diubah oleh akun <b>Owner</b>.</div>
@@ -1200,6 +1553,7 @@ function viewSettings() {
         </div></section>
       </div>`;
     onSyncView = () => { const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail(); };
+    bindPasswordChangeForm($('#f-chpass'));
     $('#settings-logout').addEventListener('click', () => $('#logout-btn').click());
     $('#sync-now-btn').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
@@ -1247,7 +1601,7 @@ function viewSettings() {
               <td>${esc(u.email)}</td>
               <td>${u.role === 'owner' ? 'Owner' : 'Staf'}</td>
               <td>${u.active ? '<span class="chip ok">Aktif</span>' : '<span class="chip bad">Nonaktif</span>'}</td>
-              <td class="r">${u.id === user?.id ? '' : `<button class="btn small ${u.active ? 'danger' : ''}" type="button" data-toggle-user="${esc(u.id)}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}</td>
+              <td class="r">${u.id === user?.id ? '' : `<div class="row" style="justify-content:flex-end;gap:6px"><button class="btn small" type="button" data-reset-user="${esc(u.id)}" data-reset-name="${esc(u.name)}">Reset password</button><button class="btn small ${u.active ? 'danger' : ''}" type="button" data-toggle-user="${esc(u.id)}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button></div>`}</td>
             </tr>`).join('')}
           </tbody></table>
         </div>
@@ -1261,6 +1615,7 @@ function viewSettings() {
           </div>
           <div><button class="btn primary" type="submit">Tambah akun</button></div>
         </form>
+        ${changePasswordHtml()}
       </div></section>` : ''}
 
       <form class="panel" id="f-plans"><div class="panel-head"><h2>Paket keanggotaan</h2><button class="btn small" id="add-plan" type="button">Tambah paket</button></div><div class="panel-body" style="display:grid;gap:12px">
@@ -1280,6 +1635,8 @@ function viewSettings() {
         `}
       </div></section>
 
+      <section class="panel"><div class="panel-head"><h2>Log aktivitas staf &amp; sistem</h2><input id="audit-q" type="search" placeholder="Cari petugas atau aksi..." style="max-width:240px"></div><div class="table-wrap" id="audit-box" style="max-height:320px"></div></section>
+
       <section class="panel"><div class="panel-head"><h2>Cadangan dan data</h2></div><div class="panel-body" style="display:grid;gap:14px">
         <div class="row"><button class="btn" id="backup" type="button">Unduh cadangan (.json)</button>
           <label class="btn" for="restore" style="cursor:pointer">Pulihkan dari cadangan</label><input id="restore" type="file" accept="application/json,.json" class="sr-only"></div>
@@ -1295,7 +1652,28 @@ function viewSettings() {
       </div></section>
     </div>`;
 
-  onSyncView = () => { const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail(); };
+  const renderAudit = () => {
+    const box = $('#audit-box');
+    if (!box) return;
+    const q = ($('#audit-q')?.value || '').trim().toLowerCase();
+    const rows = [...(getDb().audit || [])]
+      .sort((a, b) => new Date(b.at) - new Date(a.at))
+      .filter((a) => !q || `${a.staff} ${a.action} ${a.detail}`.toLowerCase().includes(q))
+      .slice(0, 100);
+    box.innerHTML = rows.length
+      ? `<table><thead><tr><th>Waktu</th><th>Petugas</th><th>Aksi</th><th>Keterangan</th></tr></thead><tbody>${rows
+          .map((a) => `<tr><td>${fmtDateTime(new Date(a.at))}</td><td>${esc(a.staff || '—')}</td><td><b>${esc(a.action)}</b></td><td class="wrap">${esc(a.detail)}</td></tr>`)
+          .join('')}</tbody></table>`
+      : `<div class="empty"><strong>Belum ada catatan aktivitas.</strong></div>`;
+  };
+  renderAudit();
+  $('#audit-q')?.addEventListener('input', renderAudit);
+
+  onSyncView = () => {
+    const el = $('#sync-detail');
+    if (el) el.innerHTML = renderSyncDetail();
+    renderAudit();
+  };
 
   $('#f-gym').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1329,7 +1707,25 @@ function viewSettings() {
   });
 
   if (online) {
+    bindPasswordChangeForm($('#f-chpass'));
     $('#staff-list').addEventListener('click', async (e) => {
+      const rb = e.target.closest('[data-reset-user]');
+      if (rb) {
+        const uid = rb.dataset.resetUser;
+        const uname = rb.dataset.resetName || 'staf';
+        openDialog(
+          `<h2>Reset Password · ${esc(uname)}</h2>
+           <p class="muted">Masukkan password baru untuk akun ini. Sesi aktif akun tersebut akan diminta login ulang.</p>
+           <label class="field">Password baru<input name="newPassword" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
+           <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Simpan password baru</button></div>`,
+          async (fd, close) => {
+            await resetStaffPasswordRemote(uid, String(fd.get('newPassword') || ''));
+            close();
+            toast(`Password akun ${uname} diperbarui.`);
+          }
+        );
+        return;
+      }
       const b = e.target.closest('[data-toggle-user]');
       if (!b) return;
       b.disabled = true;

@@ -81,6 +81,7 @@ export const defaultDb = () => ({
   members: [],
   sessions: [],
   denied: [],
+  payments: [],
   audit: [],
   users: [],
   seq: 0,
@@ -169,12 +170,67 @@ export function addAudit(action, detail) {
   d.audit.push({ id: uid(), at: new Date().toISOString(), staff: d.settings.staffName, action, detail });
 }
 
+export function recordPaymentLocal({ memberId, planId = null, planName = '', amount = 0, method = 'Tunai', kind = 'manual', note = '' }) {
+  const d = getDb();
+  d.payments ??= [];
+  const p = {
+    id: uid(),
+    memberId,
+    planId,
+    planName: planName || findPlan(planId)?.name || 'Keanggotaan',
+    amount: Math.max(0, Number(amount) || 0),
+    method: method || 'Tunai',
+    kind: kind || 'manual',
+    note: note || '',
+    staff: d.settings.staffName,
+    paidAt: new Date().toISOString(),
+  };
+  d.payments.push(p);
+  const m = findMemberById(memberId);
+  addAudit('Catat bayar', `${m?.code ?? '?'} ${m?.name ?? ''} — Rp ${p.amount.toLocaleString('id-ID')} (${p.method})`);
+  save();
+  return p;
+}
+
+export function deletePaymentLocal(paymentId) {
+  const d = getDb();
+  d.payments ??= [];
+  const p = d.payments.find((x) => x.id === paymentId);
+  if (!p) return;
+  d.payments = d.payments.filter((x) => x.id !== paymentId);
+  const m = findMemberById(p.memberId);
+  addAudit('Hapus pembayaran', `${m?.code ?? '?'} ${m?.name ?? ''} — Rp ${Number(p.amount || 0).toLocaleString('id-ID')}`);
+  save();
+}
+
+export function deleteMemberLocal(memberId) {
+  const d = getDb();
+  const m = findMemberById(memberId);
+  if (!m) return;
+  d.members = d.members.filter((x) => x.id !== memberId);
+  d.sessions = d.sessions.filter((x) => x.memberId !== memberId);
+  d.denied = d.denied.filter((x) => x.memberId !== memberId);
+  d.payments = (d.payments || []).filter((x) => x.memberId !== memberId);
+  addAudit('Hapus member', `${m.code} ${m.name}`);
+  save();
+}
+
+export function rotateMemberQrLocal(memberId) {
+  const m = findMemberById(memberId);
+  if (!m) throw new Error('Member tidak ditemukan.');
+  m.token = randomToken(20);
+  addAudit('Ganti QR', `${m.code} ${m.name}`);
+  save();
+  return m.token;
+}
+
 export function removeDemo() {
   const d = getDb();
   const demoIds = new Set(d.members.filter((m) => m.demo).map((m) => m.id));
   d.members = d.members.filter((m) => !m.demo);
   d.sessions = d.sessions.filter((s) => !s.demo && !demoIds.has(s.memberId));
   d.denied = d.denied.filter((s) => !s.demo && !demoIds.has(s.memberId));
+  d.payments = (d.payments || []).filter((p) => !p.demo && !demoIds.has(p.memberId));
   save();
 }
 
@@ -209,6 +265,18 @@ function saveUserHint(user) {
   } catch { /* abaikan */ }
 }
 
+function saveCacheSafely(dbObj) {
+  try {
+    ls().setItem(CACHE_KEY, JSON.stringify(dbObj));
+  } catch {
+    // Jika foto base64 member memenuhi kuota ~5MB browser, tetap simpan cache inti tanpa foto agar startup instan tetap jalan.
+    try {
+      const slim = { ...dbObj, members: (dbObj.members || []).map((m) => ({ ...m, photo: null })) };
+      ls().setItem(CACHE_KEY, JSON.stringify(slim));
+    } catch { /* abaikan */ }
+  }
+}
+
 function hydrateSnapshot(snap, user = null) {
   if (!snap) return;
   if (user) STORAGE_MODE.user = user;
@@ -227,7 +295,7 @@ function hydrateSnapshot(snap, user = null) {
   STORAGE_MODE.rev = Number(snap.rev || 0);
   STORAGE_MODE.lastSyncAt = new Date();
   STORAGE_MODE.syncError = null;
-  try { ls().setItem(CACHE_KEY, JSON.stringify(db)); } catch { /* abaikan */ }
+  saveCacheSafely(db);
   notify();
 }
 
@@ -524,10 +592,31 @@ export async function saveMemberRemote(fields, existingId = '') {
   return findMemberById(res.memberId);
 }
 
-export async function extendMemberRemote(memberId, planId) {
-  const res = await apiFetch('member_extend', { method: 'POST', body: { memberId, planId } });
+export async function extendMemberRemote(memberId, planId, payment = null) {
+  const res = await apiFetch('member_extend', { method: 'POST', body: { memberId, planId, ...(payment || {}) } });
   if (res.data) hydrateSnapshot(res.data);
   return res.end;
+}
+
+export async function deleteMemberRemote(memberId) {
+  const res = await apiFetch('member_delete', { method: 'POST', body: { memberId } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function rotateMemberQrRemote(memberId) {
+  const res = await apiFetch('member_rotate_qr', { method: 'POST', body: { memberId } });
+  if (res.data) hydrateSnapshot(res.data);
+  return res.token;
+}
+
+export async function savePaymentRemote(payload) {
+  const res = await apiFetch('payment_save', { method: 'POST', body: payload });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function deletePaymentRemote(paymentId) {
+  const res = await apiFetch('payment_delete', { method: 'POST', body: { paymentId } });
+  if (res.data) hydrateSnapshot(res.data);
 }
 
 export async function saveSettingsRemote(fields) {
@@ -548,6 +637,19 @@ export async function createStaffRemote(fields) {
 export async function toggleStaffRemote(userId) {
   const res = await apiFetch('staff_toggle', { method: 'POST', body: { userId } });
   if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function resetStaffPasswordRemote(userId, newPassword) {
+  const res = await apiFetch('staff_reset_password', { method: 'POST', body: { userId, newPassword } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function changePasswordRemote(currentPassword, newPassword) {
+  await apiFetch('password_change', { method: 'POST', body: { currentPassword, newPassword } });
+}
+
+export async function verifyPasswordRemote(password) {
+  await apiFetch('verify_password', { method: 'POST', body: { password } });
 }
 
 export async function seedDemoRemote(payload) {

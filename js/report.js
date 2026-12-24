@@ -44,6 +44,19 @@ export const inRange = (iso, from, to) => {
 
 export const sessionsIn = (from, to) => getDb().sessions.filter((s) => inRange(s.in, from, to));
 export const deniedIn = (from, to) => getDb().denied.filter((s) => inRange(s.at, from, to));
+export const paymentsIn = (from, to) => (getDb().payments || []).filter((p) => inRange(p.paidAt, from, to));
+
+export function summarizePayments(payments) {
+  const byMethod = {};
+  let totalAmount = 0;
+  for (const p of payments) {
+    const amt = Number(p.amount) || 0;
+    totalAmount += amt;
+    const m = p.method || 'Tunai';
+    byMethod[m] = (byMethod[m] ?? 0) + amt;
+  }
+  return { totalAmount, count: payments.length, byMethod };
+}
 
 /** Durasi hanya dihitung dari sesi yang selesai dengan scan/manual (bukan tutup otomatis). */
 export const countableDuration = (s) =>

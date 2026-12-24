@@ -6,7 +6,7 @@ import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 // Muat bundel ExcelJS versi browser (yang sama dipakai di web) di realm yang sama dengan kode aplikasi.
 globalThis.window = globalThis;
 (0, eval)(readFileSync(new URL('../vendor/exceljs.min.js', import.meta.url), 'utf8'));
-const { load, getDb, newMember, resetAll } = await import('../js/store.js');
+const { load, getDb, newMember, resetAll, recordPaymentLocal, deletePaymentLocal, rotateMemberQrLocal, deleteMemberLocal } = await import('../js/store.js');
 const att = await import('../js/attendance.js');
 const rep = await import('../js/report.js');
 const { seedDemo } = await import('../js/demo.js');
@@ -162,8 +162,15 @@ t('ringkasan bulan konsisten dengan jumlah sesi', () => {
 const wb = await buildWorkbook(2026, at(15));
 t('workbook punya semua sheet', () => {
   assert.equal(JSON.stringify(wb.worksheets.map((w) => w.name)), JSON.stringify([
-    'Info', 'Log Kunjungan', 'Penolakan', 'Rekap Harian', 'Rekap Mingguan', 'Rekap Bulanan', 'Rekap Tahunan', 'Rekap Member', 'Jam Ramai', 'Member',
+    'Info', 'Log Kunjungan', 'Penolakan', 'Pembayaran', 'Rekap Harian', 'Rekap Mingguan', 'Rekap Bulanan', 'Rekap Tahunan', 'Rekap Member', 'Jam Ramai', 'Member',
   ]));
+});
+t('sheet Pembayaran punya data demo & rumus SUM', () => {
+  const pw = wb.getWorksheet('Pembayaran');
+  assert.equal(pw.rowCount - 2, getDb().payments.length);
+  const totCell = pw.getRow(pw.rowCount).getCell(8).value;
+  assert.match(totCell.formula, /^SUM\(H2:H\d+\)$/);
+  assert.ok(totCell.result > 0);
 });
 t('baris log = jumlah sesi tahun 2026', () => {
   const total = getDb().sessions.filter((s) => new Date(s.in).getFullYear() === 2026).length;
@@ -187,6 +194,24 @@ t('file hasil bisa dibaca ulang & berisi nama/tanggal/jam', () => {
   assert.ok(String(row.getCell(7).value).startsWith('Member Demo'));
   assert.equal(Object.prototype.toString.call(row.getCell(1).value), '[object Date]');
   const tv = row.getCell(9).value; assert.ok(tv instanceof Date ? tv.getUTCHours() >= 0 : typeof tv === 'number'); // jam masuk tersimpan sebagai waktu
+});
+t('waPhone, pembayaran lokal, ganti QR, & hapus member', () => {
+  assert.equal(U.waPhone('0812-3456-7890'), '6281234567890');
+  assert.equal(U.waPhone('+62 813 1111 2222'), '6281311112222');
+  assert.equal(U.waPhone('123'), '');
+  const m = getDb().members[0];
+  const oldTok = m.token;
+  const newTok = rotateMemberQrLocal(m.id);
+  assert.notEqual(newTok, oldTok);
+  const pay = recordPaymentLocal({ memberId: m.id, planId: 'p-bulanan', amount: 250000, method: 'QRIS', kind: 'manual', note: 'Tambahan' });
+  const pays = rep.paymentsIn(new Date(2020, 0, 1), new Date(2030, 0, 1));
+  assert.ok(pays.some((p) => p.id === pay.id));
+  const sm = rep.summarizePayments(pays);
+  assert.ok(sm.totalAmount >= 250000);
+  deletePaymentLocal(pay.id);
+  assert.ok(!getDb().payments.some((p) => p.id === pay.id));
+  deleteMemberLocal(m.id);
+  assert.ok(!getDb().members.some((x) => x.id === m.id));
 });
 mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));

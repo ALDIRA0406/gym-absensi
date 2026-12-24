@@ -120,6 +120,35 @@ function ensure_schema(PDO $pdo): void {
       action VARCHAR(80) NOT NULL,
       detail TEXT NOT NULL
     )$tail",
+    $isSqlite
+      ? "CREATE TABLE IF NOT EXISTS payments (
+          id VARCHAR(48) PRIMARY KEY,
+          member_id VARCHAR(48) NOT NULL,
+          plan_id VARCHAR(48) NULL,
+          plan_name VARCHAR(100) NOT NULL DEFAULT '',
+          amount BIGINT NOT NULL DEFAULT 0,
+          method VARCHAR(24) NOT NULL DEFAULT 'Tunai',
+          kind VARCHAR(20) NOT NULL DEFAULT 'extend',
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          paid_at VARCHAR(32) NOT NULL,
+          demo TINYINT NOT NULL DEFAULT 0
+        )"
+      : "CREATE TABLE IF NOT EXISTS payments (
+          id VARCHAR(48) PRIMARY KEY,
+          member_id VARCHAR(48) NOT NULL,
+          plan_id VARCHAR(48) NULL,
+          plan_name VARCHAR(100) NOT NULL DEFAULT '',
+          amount BIGINT NOT NULL DEFAULT 0,
+          method VARCHAR(24) NOT NULL DEFAULT 'Tunai',
+          kind VARCHAR(20) NOT NULL DEFAULT 'extend',
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          paid_at VARCHAR(32) NOT NULL,
+          demo TINYINT NOT NULL DEFAULT 0,
+          INDEX idx_pay_at (paid_at),
+          INDEX idx_pay_member (member_id)
+        )$tail",
   ];
 
   foreach ($stmts as $sql) {
@@ -130,6 +159,8 @@ function ensure_schema(PDO $pdo): void {
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_ses_in ON sessions(in_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_ses_out ON sessions(out_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_den_at ON denied(at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_at ON payments(paid_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_member ON payments(member_id)');
   }
 
   $ign = $isSqlite ? 'INSERT OR IGNORE' : 'INSERT IGNORE';

@@ -62,7 +62,7 @@ function defineCols(ws, cols) {
   ws.columns = cols.map((c) => ({ header: c.h, key: c.k, width: c.w, style: c.fmt ? { numFmt: c.fmt } : {} }));
 }
 
-const FMT = { date: 'dd/mm/yyyy', time: 'hh:mm:ss', dur: '[h]:mm', int: '0' };
+const FMT = { date: 'dd/mm/yyyy', time: 'hh:mm:ss', dur: '[h]:mm', int: '0', rp: '#,##0' };
 
 /** Bangun workbook untuk satu tahun. */
 export async function buildWorkbook(year, now = new Date()) {
@@ -80,6 +80,9 @@ export async function buildWorkbook(year, now = new Date()) {
   const denied = db.denied
     .filter((s) => { const t = new Date(s.at); return t >= from && t < to; })
     .sort((a, b) => new Date(a.at) - new Date(b.at));
+  const payments = (db.payments || [])
+    .filter((p) => { const t = new Date(p.paidAt); return t >= from && t < to; })
+    .sort((a, b) => new Date(a.paidAt) - new Date(b.paidAt));
   const mem = (id) => db.members.find((m) => m.id === id);
 
   // ---------- Info ----------
@@ -93,6 +96,7 @@ export async function buildWorkbook(year, now = new Date()) {
     ['', ''],
     ['Log Kunjungan', 'Satu baris per sesi: nama, tanggal, jam masuk, jam keluar, durasi, cara keluar. Sumber semua rekap.'],
     ['Penolakan', 'Percobaan masuk yang ditolak beserta alasannya.'],
+    ['Pembayaran', 'Catatan transaksi pembayaran pendaftaran & perpanjangan paket beserta metode bayar dan total omzet.'],
     ['Rekap Harian / Mingguan / Bulanan / Tahunan', 'Total kunjungan dihitung dengan rumus dari Log Kunjungan.'],
     ['Rekap Member', 'Kehadiran dan total jam latihan tiap member pada tahun ini.'],
     ['Jam Ramai', 'Jumlah kunjungan menurut hari dan jam masuk.'],
@@ -164,6 +168,40 @@ export async function buildWorkbook(year, now = new Date()) {
     });
   }
   finishSheet(den, 8, denied.length);
+
+  // ---------- Pembayaran ----------
+  const PAY_KIND = { new: 'Daftar baru', extend: 'Perpanjang', manual: 'Manual' };
+  const payWs = wb.addWorksheet('Pembayaran');
+  defineCols(payWs, [
+    { h: 'Tanggal', k: 'a', w: 12, fmt: FMT.date },
+    { h: 'Jam', k: 'b', w: 11, fmt: FMT.time },
+    { h: 'Kode Member', k: 'c', w: 13 },
+    { h: 'Nama Member', k: 'd', w: 26 },
+    { h: 'Paket', k: 'e', w: 16 },
+    { h: 'Jenis', k: 'f', w: 14 },
+    { h: 'Metode', k: 'g', w: 12 },
+    { h: 'Nominal (Rp)', k: 'h', w: 16, fmt: FMT.rp },
+    { h: 'Kasir', k: 'i', w: 14 },
+    { h: 'Catatan', k: 'j', w: 26 },
+  ]);
+  let totalPay = 0;
+  for (const p of payments) {
+    const t = new Date(p.paidAt);
+    const m = mem(p.memberId);
+    const amt = Number(p.amount) || 0;
+    totalPay += amt;
+    payWs.addRow({
+      a: utcDate(t), b: frac(t), c: m?.code ?? '—', d: m?.name ?? '(member dihapus)',
+      e: p.planName || findPlan(p.planId)?.name || '—',
+      f: PAY_KIND[p.kind] ?? p.kind, g: p.method || 'Tunai', h: amt,
+      i: p.staff ?? '', j: `${p.demo ? '[DEMO] ' : ''}${p.note ?? ''}`.trim(),
+    });
+  }
+  finishSheet(payWs, 10, payments.length);
+  if (payments.length > 0) {
+    const totRow = payWs.addRow({ g: 'TOTAL', h: { formula: `SUM(H2:H${payments.length + 1})`, result: totalPay } });
+    totRow.font = { bold: true };
+  }
 
   // ---------- Rentang hari ----------
   const today = startOfDay(now);

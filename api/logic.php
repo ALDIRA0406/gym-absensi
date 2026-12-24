@@ -45,6 +45,19 @@ function add_audit(PDO $pdo, string $staffName, string $action, string $detail):
       ->execute([uuid_v4(), now_iso(), $staffName, $action, $detail]);
 }
 
+function record_payment_row(PDO $pdo, string $memberId, ?string $planId, string $planName, int $amount, string $method, string $kind, string $note, string $staffName, ?string $paidAt = null, int $demo = 0): string {
+  $pid = uuid_v4();
+  $allowed = ['Tunai', 'QRIS', 'Transfer', 'Kartu', 'Gratis'];
+  $cleanMethod = in_array($method, $allowed, true) ? $method : 'Tunai';
+  $cleanKind = in_array($kind, ['new', 'extend', 'manual'], true) ? $kind : 'manual';
+  $pdo->prepare('INSERT INTO payments (id, member_id, plan_id, plan_name, amount, method, kind, note, staff_name, paid_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      ->execute([
+        $pid, $memberId, $planId, substr($planName, 0, 100), max(0, $amount),
+        $cleanMethod, $cleanKind, substr($note, 0, 255), substr($staffName, 0, 120), $paidAt ?: now_iso(), $demo ? 1 : 0,
+      ]);
+  return $pid;
+}
+
 function get_settings(PDO $pdo): array {
   $s = $pdo->query('SELECT * FROM settings WHERE id = 1')->fetch();
   return [
@@ -294,6 +307,20 @@ function build_snapshot(PDO $pdo, array $user): array {
     'detail' => $a['detail'],
   ], $pdo->query('SELECT * FROM audit_logs ORDER BY at DESC LIMIT 300')->fetchAll());
 
+  $payments = array_map(fn($p) => [
+    'id' => $p['id'],
+    'memberId' => $p['member_id'],
+    'planId' => $p['plan_id'],
+    'planName' => $p['plan_name'],
+    'amount' => (int)$p['amount'],
+    'method' => $p['method'],
+    'kind' => $p['kind'],
+    'note' => $p['note'],
+    'staff' => $p['staff_name'],
+    'paidAt' => $p['paid_at'],
+    'demo' => (bool)$p['demo'],
+  ], $pdo->query('SELECT * FROM payments ORDER BY paid_at ASC')->fetchAll());
+
   $users = [];
   if ($user['role'] === 'owner') {
     $users = array_map(fn($u) => [
@@ -314,6 +341,7 @@ function build_snapshot(PDO $pdo, array $user): array {
     'members' => $members,
     'sessions' => $sessions,
     'denied' => $denied,
+    'payments' => $payments,
     'audit' => $audit,
     'users' => $users,
   ];

@@ -114,16 +114,42 @@ export function buildDemoData(settings, now = new Date(), createMemberFn = null)
   });
   denied.sort((a, b) => new Date(a.at) - new Date(b.at));
 
-  return { members, sessions, denied };
+  const DEMO_PRICES = {
+    'p-harian': 35000, 'p-mingguan': 125000, 'p-bulanan': 250000,
+    'p-3bulan': 650000, 'p-6bulan': 1150000, 'p-tahunan': 2100000,
+  };
+  const METHODS = ['Tunai', 'QRIS', 'Transfer'];
+  const payments = members.map((m, i) => {
+    const pl = DEFAULT_PLANS.find((p) => p.id === m.planId);
+    const amt = pl?.price ?? DEMO_PRICES[m.planId] ?? 250000;
+    return {
+      id: uid(),
+      memberId: m.id,
+      planId: m.planId,
+      planName: pl?.name ?? 'Paket',
+      amount: amt,
+      method: METHODS[i % METHODS.length],
+      kind: 'new',
+      note: 'DATA DEMO',
+      staff: 'Demo',
+      paidAt: m.createdAt,
+      demo: true,
+    };
+  });
+
+  return { members, sessions, denied, payments };
 }
 
 export function seedDemo(now = new Date()) {
   const d = getDb();
-  const { members, sessions, denied } = buildDemoData(d.settings, now, (f) => newMember(f));
+  const { members, sessions, denied, payments } = buildDemoData(d.settings, now, (f) => newMember(f));
   d.sessions.push(...sessions);
   d.sessions.sort((a, b) => new Date(a.in) - new Date(b.in));
   d.denied.push(...denied);
   d.denied.sort((a, b) => new Date(a.at) - new Date(b.at));
+  d.payments ??= [];
+  d.payments.push(...payments);
+  d.payments.sort((a, b) => new Date(a.paidAt) - new Date(b.paidAt));
   save();
   return members.length;
 }

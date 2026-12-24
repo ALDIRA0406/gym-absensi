@@ -143,6 +143,79 @@ $stUserRes = call_api('POST', 'staff_create', [
 $stLogin = login_as($pdo, 'kasirsore', 'sore123');
 ok('staf bisa dibuat dan login pakai username biasa', $stLogin['user']['email'] === 'kasirsore');
 
+// 8. Uji ganti password sendiri, verifikasi password kiosk, dan reset password staf oleh owner
+$chOk = call_api('POST', 'password_change', ['currentPassword' => 'sore123', 'newPassword' => 'sorebaru123']);
+ok('staf bisa ganti password akun sendiri', ($chOk['ok'] ?? false) === true);
+$stNewLogin = login_as($pdo, 'kasirsore', 'sorebaru123');
+ok('login dengan password baru berhasil', $stNewLogin['user']['email'] === 'kasirsore');
+$vpOk = call_api('POST', 'verify_password', ['password' => 'sorebaru123']);
+ok('verify_password berhasil untuk keluar mode kiosk', ($vpOk['ok'] ?? false) === true);
+
+$stDelDenied = false;
+try {
+  call_api('POST', 'member_delete', ['memberId' => $m['id']]);
+} catch (HttpException $e) {
+  $stDelDenied = $e->status === 403;
+}
+ok('staf ditolak menghapus member (hanya owner)', $stDelDenied);
+
+// Pembayaran, perpanjang berbayar, ganti QR, clearPhoto, reset password staf, dan hapus member sebagai Owner
+login_as($pdo, 'owner@vanogym.test', 'rahasia123');
+$rstRes = call_api('POST', 'staff_reset_password', ['userId' => $stLogin['user']['id'], 'newPassword' => 'sore999']);
+ok('owner bisa reset password staf', is_array($rstRes['data']['users'] ?? null));
+$stAfterReset = login_as($pdo, 'kasirsore', 'sore999');
+ok('staf bisa login memakai password hasil reset owner', $stAfterReset['user']['email'] === 'kasirsore');
+
+login_as($pdo, 'owner@vanogym.test', 'rahasia123');
+$mPaid = call_api('POST', 'member_save', [
+  'name' => 'Budi Bayar',
+  'phone' => '081399988877',
+  'status' => 'active',
+  'planId' => 'p-bulanan',
+  'start' => $today,
+  'end' => $nextMonth,
+  'photo' => 'data:image/png;base64,iVBORw0KGgo=',
+  'recordPayment' => true,
+  'amount' => 250000,
+  'payMethod' => 'QRIS',
+  'payNote' => 'Lunas awal',
+]);
+$budi = array_values(array_filter($mPaid['data']['members'], fn($x) => $x['name'] === 'Budi Bayar'))[0];
+ok('daftar member dengan pembayaran + foto tersimpan', $budi && count($mPaid['data']['payments']) === 1 && (int)$mPaid['data']['payments'][0]['amount'] === 250000 && $mPaid['data']['payments'][0]['method'] === 'QRIS' && !empty($budi['photo']));
+
+$cleared = call_api('POST', 'member_save', [
+  'id' => $budi['id'],
+  'name' => 'Budi Bayar',
+  'phone' => '081399988877',
+  'status' => 'active',
+  'planId' => 'p-bulanan',
+  'start' => $today,
+  'end' => $nextMonth,
+  'clearPhoto' => true,
+]);
+$budiAfterClear = array_values(array_filter($cleared['data']['members'], fn($x) => $x['id'] === $budi['id']))[0];
+ok('hapus foto member (clearPhoto) berhasil', ($budiAfterClear['photo'] ?? null) === null);
+
+$rotRes = call_api('POST', 'member_rotate_qr', ['memberId' => $budi['id']]);
+ok('ganti kode QR menghasilkan token baru yang berbeda', !empty($rotRes['token']) && $rotRes['token'] !== $budi['token']);
+
+$extPaid = call_api('POST', 'member_extend', [
+  'memberId' => $budi['id'],
+  'planId' => 'p-mingguan',
+  'recordPayment' => true,
+  'amount' => 125000,
+  'method' => 'Transfer',
+]);
+ok('perpanjang paket + catat pembayaran tersimpan', count($extPaid['data']['payments']) === 2 && (int)$extPaid['data']['payments'][1]['amount'] === 125000);
+
+$delPay = call_api('POST', 'payment_delete', ['paymentId' => $extPaid['data']['payments'][1]['id']]);
+ok('owner bisa menghapus catatan pembayaran', count($delPay['data']['payments']) === 1);
+
+$delMem = call_api('POST', 'member_delete', ['memberId' => $budi['id']]);
+$stillExists = array_filter($delMem['data']['members'], fn($x) => $x['id'] === $budi['id']);
+$budiPays = array_filter($delMem['data']['payments'], fn($p) => $p['memberId'] === $budi['id']);
+ok('owner hapus member menghapus member dan pembayarannya', count($stillExists) === 0 && count($budiPays) === 0);
+
 $memPdo = new PDO('sqlite::memory:', null, null, [
   PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
   PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,

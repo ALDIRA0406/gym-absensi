@@ -88,6 +88,15 @@ export const atTime = (d, hhmm) => {
 export const rupiah = (n) =>
   n == null || n === '' ? '—' : 'Rp ' + Number(n).toLocaleString('id-ID');
 
+/** Format nomor HP Indonesia ke format internasional WhatsApp (628...). */
+export function waPhone(phone) {
+  let d = String(phone ?? '').replace(/\D+/g, '');
+  if (!d) return '';
+  if (d.startsWith('0')) d = '62' + d.slice(1);
+  else if (d.startsWith('8')) d = '62' + d;
+  return d.length >= 9 ? d : '';
+}
+
 /** Normalisasi nomor HP Indonesia untuk tampilan (tanpa mengubah data). */
 export const initials = (name) =>
   String(name || '?')

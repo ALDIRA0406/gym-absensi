@@ -205,12 +205,13 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
 
     $pdo->beginTransaction();
     try {
+      $clearPhoto = !empty($body['clearPhoto']);
       if ($id !== '') {
         $st = $pdo->prepare('SELECT * FROM members WHERE id = ? LIMIT 1');
         $st->execute([$id]);
         $ex = $st->fetch();
         if (!$ex) throw new HttpException(404, 'Member tidak ditemukan.');
-        $finalPhoto = array_key_exists('photo', $body) && $photo !== null ? $photo : $ex['photo'];
+        $finalPhoto = $clearPhoto ? null : (array_key_exists('photo', $body) && $photo !== null ? $photo : $ex['photo']);
         $pdo->prepare('UPDATE members SET name=?, phone=?, gender=?, plan_id=?, start_date=?, end_date=?, status=?, note=?, photo=? WHERE id=?')
             ->execute([$name, $phone, $gender, $planId, $start, $end, $status, $note, $finalPhoto, $id]);
         add_audit($pdo, $user['name'], 'Ubah member', $ex['code'] . ' ' . $name);
@@ -220,8 +221,23 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
         $code = next_member_code($pdo);
         $token = random_qr_token(20);
         $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
-            ->execute([$savedId, $code, $token, $name, $phone, $gender, $planId, $start, $end, $status, $note, $photo, now_iso()]);
-        add_audit($pdo, $user['name'], 'Member baru', $code . ' ' . $name);
+            ->execute([$savedId, $code, $token, $name, $phone, $gender, $planId, $start, $end, $status, $note, $clearPhoto ? null : $photo, now_iso()]);
+        $auditDetail = $code . ' ' . $name;
+        if (!empty($body['recordPayment'])) {
+          $pName = 'Keanggotaan';
+          if ($planId) {
+            $stP = $pdo->prepare('SELECT name FROM plans WHERE id = ? LIMIT 1');
+            $stP->execute([$planId]);
+            $pRow = $stP->fetch();
+            if ($pRow) $pName = (string)$pRow['name'];
+          }
+          $amt = max(0, (int)($body['amount'] ?? 0));
+          $payMethod = (string)($body['payMethod'] ?? 'Tunai');
+          $payNote = trim((string)($body['payNote'] ?? ''));
+          record_payment_row($pdo, $savedId, $planId, $pName, $amt, $payMethod, 'new', $payNote, $user['name']);
+          $auditDetail .= ' · Rp ' . number_format($amt, 0, ',', '.');
+        }
+        add_audit($pdo, $user['name'], 'Member baru', $auditDetail);
       }
       bump_rev($pdo);
       $pdo->commit();
@@ -262,7 +278,15 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
 
       $pdo->prepare('UPDATE members SET plan_id = ?, start_date = ?, end_date = ?, status = ? WHERE id = ?')
           ->execute([$p['id'], $newStart, $newEnd, $newStatus, $m['id']]);
-      add_audit($pdo, $user['name'], 'Perpanjang paket', "{$m['code']} {$m['name']} — {$p['name']} s.d. " . date('d/m/Y', strtotime($newEnd)));
+      $auditDetail = "{$m['code']} {$m['name']} — {$p['name']} s.d. " . date('d/m/Y', strtotime($newEnd));
+      if (!empty($body['recordPayment'])) {
+        $amt = max(0, (int)($body['amount'] ?? ($p['price'] ?? 0)));
+        $payMethod = (string)($body['method'] ?? 'Tunai');
+        $payNote = trim((string)($body['payNote'] ?? ''));
+        record_payment_row($pdo, $m['id'], $p['id'], (string)$p['name'], $amt, $payMethod, 'extend', $payNote, $user['name']);
+        $auditDetail .= ' · Rp ' . number_format($amt, 0, ',', '.');
+      }
+      add_audit($pdo, $user['name'], 'Perpanjang paket', $auditDetail);
       bump_rev($pdo);
       $pdo->commit();
       return ['end' => $newEnd, 'data' => build_snapshot($pdo, $user)];
@@ -270,6 +294,127 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       if ($pdo->inTransaction()) $pdo->rollBack();
       throw $e;
     }
+  }
+
+  if ($route === 'member_delete' && $method === 'POST') {
+    require_owner($pdo);
+    $memberId = trim((string)($body['memberId'] ?? ''));
+    $pdo->beginTransaction();
+    try {
+      $st = $pdo->prepare('SELECT id, code, name FROM members WHERE id = ? LIMIT 1');
+      $st->execute([$memberId]);
+      $m = $st->fetch();
+      if (!$m) throw new HttpException(404, 'Member tidak ditemukan.');
+      $pdo->prepare('DELETE FROM payments WHERE member_id = ?')->execute([$memberId]);
+      $pdo->prepare('DELETE FROM sessions WHERE member_id = ?')->execute([$memberId]);
+      $pdo->prepare('DELETE FROM denied WHERE member_id = ?')->execute([$memberId]);
+      $pdo->prepare('DELETE FROM members WHERE id = ?')->execute([$memberId]);
+      add_audit($pdo, $user['name'], 'Hapus member', "{$m['code']} {$m['name']}");
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'member_rotate_qr' && $method === 'POST') {
+    $memberId = trim((string)($body['memberId'] ?? ''));
+    $pdo->beginTransaction();
+    try {
+      $st = $pdo->prepare('SELECT id, code, name FROM members WHERE id = ? LIMIT 1');
+      $st->execute([$memberId]);
+      $m = $st->fetch();
+      if (!$m) throw new HttpException(404, 'Member tidak ditemukan.');
+      $newToken = random_qr_token(20);
+      $pdo->prepare('UPDATE members SET token = ? WHERE id = ?')->execute([$newToken, $memberId]);
+      add_audit($pdo, $user['name'], 'Ganti QR', "{$m['code']} {$m['name']}");
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['token' => $newToken, 'data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'payment_save' && $method === 'POST') {
+    $memberId = trim((string)($body['memberId'] ?? ''));
+    $planId = ($body['planId'] ?? null) ? trim((string)$body['planId']) : null;
+    $amount = (int)($body['amount'] ?? -1);
+    $methodName = (string)($body['method'] ?? 'Tunai');
+    $note = trim((string)($body['note'] ?? ''));
+    if ($memberId === '' || $amount < 0) throw new HttpException(400, 'Member dan nominal pembayaran wajib valid.');
+    $pdo->beginTransaction();
+    try {
+      $stM = $pdo->prepare('SELECT id, code, name FROM members WHERE id = ? LIMIT 1');
+      $stM->execute([$memberId]);
+      $m = $stM->fetch();
+      if (!$m) throw new HttpException(404, 'Member tidak ditemukan.');
+      $pName = trim((string)($body['planName'] ?? 'Pembayaran'));
+      if ($planId) {
+        $stP = $pdo->prepare('SELECT name FROM plans WHERE id = ? LIMIT 1');
+        $stP->execute([$planId]);
+        $pr = $stP->fetch();
+        if ($pr) $pName = (string)$pr['name'];
+      }
+      record_payment_row($pdo, $memberId, $planId, $pName, $amount, $methodName, 'manual', $note, $user['name']);
+      add_audit($pdo, $user['name'], 'Catat bayar', "{$m['code']} {$m['name']} — Rp " . number_format($amount, 0, ',', '.') . " ($methodName)");
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'payment_delete' && $method === 'POST') {
+    require_owner($pdo);
+    $paymentId = trim((string)($body['paymentId'] ?? ''));
+    $pdo->beginTransaction();
+    try {
+      $st = $pdo->prepare('SELECT p.id, p.amount, p.method, m.code, m.name FROM payments p LEFT JOIN members m ON m.id = p.member_id WHERE p.id = ? LIMIT 1');
+      $st->execute([$paymentId]);
+      $row = $st->fetch();
+      if (!$row) throw new HttpException(404, 'Data pembayaran tidak ditemukan.');
+      $pdo->prepare('DELETE FROM payments WHERE id = ?')->execute([$paymentId]);
+      add_audit($pdo, $user['name'], 'Hapus pembayaran', ($row['code'] ?? '?') . ' ' . ($row['name'] ?? '') . ' — Rp ' . number_format((int)$row['amount'], 0, ',', '.'));
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'verify_password' && $method === 'POST') {
+    $pass = (string)($body['password'] ?? '');
+    $st = $pdo->prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1');
+    $st->execute([$user['id']]);
+    $hash = $st->fetchColumn();
+    if (!$hash || !password_verify($pass, (string)$hash)) {
+      throw new HttpException(401, 'Password salah.');
+    }
+    return ['ok' => true];
+  }
+
+  if ($route === 'password_change' && $method === 'POST') {
+    $cur = (string)($body['currentPassword'] ?? '');
+    $next = (string)($body['newPassword'] ?? '');
+    if (strlen($next) < 6) throw new HttpException(400, 'Password baru minimal 6 karakter.');
+    $st = $pdo->prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1');
+    $st->execute([$user['id']]);
+    $hash = $st->fetchColumn();
+    if (!$hash || !password_verify($cur, (string)$hash)) {
+      throw new HttpException(401, 'Password saat ini tidak cocok.');
+    }
+    $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([password_hash($next, PASSWORD_DEFAULT), $user['id']]);
+    add_audit($pdo, $user['name'], 'Ubah password', $user['email']);
+    bump_rev($pdo);
+    return ['ok' => true];
   }
 
   // Endpoint khusus Owner
@@ -363,10 +508,29 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     return ['data' => build_snapshot($pdo, $user)];
   }
 
+  if ($route === 'staff_reset_password' && $method === 'POST') {
+    require_owner($pdo);
+    $uid = trim((string)($body['userId'] ?? ''));
+    $pass = (string)($body['newPassword'] ?? '');
+    if (strlen($pass) < 6) throw new HttpException(400, 'Password baru minimal 6 karakter.');
+    $st = $pdo->prepare('SELECT id, name, email FROM users WHERE id = ? LIMIT 1');
+    $st->execute([$uid]);
+    $target = $st->fetch();
+    if (!$target) throw new HttpException(404, 'Akun tidak ditemukan.');
+    $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([password_hash($pass, PASSWORD_DEFAULT), $uid]);
+    if ($uid !== $user['id']) {
+      $pdo->prepare('DELETE FROM user_sessions WHERE user_id = ?')->execute([$uid]);
+    }
+    add_audit($pdo, $user['name'], 'Reset password akun', "{$target['name']} ({$target['email']})");
+    bump_rev($pdo);
+    return ['data' => build_snapshot($pdo, $user)];
+  }
+
   if ($route === 'demo_clear' && $method === 'POST') {
     require_owner($pdo);
     $pdo->beginTransaction();
     try {
+      $pdo->exec('DELETE FROM payments WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
       $pdo->exec('DELETE FROM sessions WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
       $pdo->exec('DELETE FROM denied WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
       $pdo->exec('DELETE FROM members WHERE demo = 1');
@@ -385,6 +549,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $members = $body['members'] ?? [];
     $sessions = $body['sessions'] ?? [];
     $denied = $body['denied'] ?? [];
+    $payments = $body['payments'] ?? [];
     if (!is_array($members) || !count($members)) throw new HttpException(400, 'Payload demo kosong.');
     $pdo->beginTransaction();
     try {
@@ -405,6 +570,14 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       foreach ($denied as $x) {
         $insD->execute([(string)$x['id'], $x['memberId'] ?? null, (string)($x['raw'] ?? ''), (string)$x['at'], (string)$x['reason'], (string)($x['door'] ?? '')]);
       }
+      $insPay = $pdo->prepare('INSERT INTO payments (id, member_id, plan_id, plan_name, amount, method, kind, note, staff_name, paid_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)');
+      foreach ($payments as $p) {
+        $insPay->execute([
+          (string)$p['id'], (string)$p['memberId'], $p['planId'] ?? null, (string)($p['planName'] ?? ''),
+          max(0, (int)($p['amount'] ?? 0)), (string)($p['method'] ?? 'Tunai'), (string)($p['kind'] ?? 'new'),
+          (string)($p['note'] ?? ''), (string)($p['staff'] ?? 'Demo'), (string)($p['paidAt'] ?? now_iso()),
+        ]);
+      }
       add_audit($pdo, $user['name'], 'Isi data demo', count($members) . ' member demo');
       bump_rev($pdo);
       $pdo->commit();
@@ -423,6 +596,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     }
     $pdo->beginTransaction();
     try {
+      $pdo->exec('DELETE FROM payments');
       $pdo->exec('DELETE FROM sessions');
       $pdo->exec('DELETE FROM denied');
       $pdo->exec('DELETE FROM members');
@@ -465,6 +639,14 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
       $insD = $pdo->prepare('INSERT INTO denied (id, member_id, raw_code, at, reason, door, demo) VALUES (?, ?, ?, ?, ?, ?, ?)');
       foreach (($snap['denied'] ?? []) as $x) {
         $insD->execute([(string)$x['id'], $x['memberId'] ?? null, (string)($x['raw'] ?? ''), (string)$x['at'], (string)$x['reason'], (string)($x['door'] ?? ''), !empty($x['demo']) ? 1 : 0]);
+      }
+      $insPay = $pdo->prepare('INSERT INTO payments (id, member_id, plan_id, plan_name, amount, method, kind, note, staff_name, paid_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      foreach (($snap['payments'] ?? []) as $p) {
+        $insPay->execute([
+          (string)$p['id'], (string)$p['memberId'], $p['planId'] ?? null, (string)($p['planName'] ?? ''),
+          max(0, (int)($p['amount'] ?? 0)), (string)($p['method'] ?? 'Tunai'), (string)($p['kind'] ?? 'manual'),
+          (string)($p['note'] ?? ''), (string)($p['staff'] ?? ''), (string)($p['paidAt'] ?? now_iso()), !empty($p['demo']) ? 1 : 0,
+        ]);
       }
       add_audit($pdo, $user['name'], 'Pulihkan cadangan', count($snap['members']) . ' member, ' . count($snap['sessions']) . ' sesi');
       bump_rev($pdo);
