@@ -125,7 +125,7 @@ jobs:
           DB_READY: ${{ steps.prep.outputs.db_ready }}
         run: |
           python3 - <<'PY'
-          import ftplib, os, sys
+          import ftplib, os, sys, time
 
           host = os.environ['FTP_SERVER'].strip()
           user = os.environ['FTP_USERNAME'].strip()
@@ -167,14 +167,17 @@ jobs:
               remote_dir = root_dir if rel_dir == '.' else f'{root_dir}/{rel_dir}'
               ensure_dir(remote_dir)
               for fn in sorted(filenames):
+                  if fn.endswith('.upload'):
+                      continue
                   local_path = os.path.join(dirpath, fn)
                   rel_path = fn if rel_dir == '.' else f'{rel_dir}/{fn}'
                   if rel_path == 'api/config.php' and not db_ready:
                       continue
                   remote_path = f'{remote_dir}/{fn}'
+                  tmp_path = f'{remote_dir}/.{fn}.upload'
                   local_size = os.path.getsize(local_path)
-
                   is_img = fn.lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif'))
+
                   if rel_path.startswith('vendor/'):
                       try:
                           if ftp.size(remote_path) == local_size and local_size > 0:
@@ -186,19 +189,35 @@ jobs:
                   ok = False
                   for attempt in range(1, 5):
                       try:
+                          try:
+                              ftp.delete(tmp_path)
+                          except Exception:
+                              pass
                           with open(local_path, 'rb') as f:
-                              ftp.storbinary(f'STOR {remote_path}', f)
-                          rsize = ftp.size(remote_path)
-                          if (rsize is not None and rsize > 0) if is_img else (rsize == local_size):
-                              note = f'server={rsize} B, local={local_size} B' if is_img and rsize != local_size else f'{local_size} B'
-                              print(f'uploaded ok: {rel_path} ({note})')
-                              ok = True
-                              break
-                          print(f'retry {attempt} size mismatch {rel_path}: remote={rsize} local={local_size}')
+                              ftp.storbinary(f'STOR {tmp_path}', f)
+                          rsize = ftp.size(tmp_path)
+                          valid = (rsize is not None and rsize > 0) if is_img else (rsize == local_size)
+                          if not valid:
+                              print(f'retry {attempt} size mismatch {rel_path}: remote={rsize} local={local_size}')
+                              try: ftp.delete(tmp_path)
+                              except Exception: pass
+                              time.sleep(0.5)
+                              continue
+                          try:
+                              ftp.delete(remote_path)
+                          except Exception:
+                              pass
+                          ftp.rename(tmp_path, remote_path)
+                          note = f'server={rsize} B, local={local_size} B' if is_img and rsize != local_size else f'{local_size} B'
+                          print(f'uploaded ok: {rel_path} ({note})')
+                          ok = True
+                          time.sleep(0.15)
+                          break
                       except Exception as exc:
                           print(f'retry {attempt} error {rel_path}: {exc}')
                           try: ftp.quit()
                           except Exception: pass
+                          time.sleep(0.8)
                           ftp = connect()
                           created_dirs.clear()
                           ensure_dir(remote_dir)
