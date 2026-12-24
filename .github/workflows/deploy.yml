@@ -44,6 +44,7 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
       - name: Ambil kode
         uses: actions/checkout@v4
@@ -137,7 +138,7 @@ jobs:
           def connect():
               for i in range(4):
                   try:
-                      ftp = ftplib.FTP(host, timeout=45)
+                      ftp = ftplib.FTP(host, timeout=20)
                       ftp.login(user, passwd)
                       ftp.set_pasv(True)
                       return ftp
