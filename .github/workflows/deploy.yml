@@ -135,16 +135,22 @@ jobs:
           stage_dir = '_stage'
 
           def connect():
-              ftp = ftplib.FTP(host, timeout=30)
-              ftp.login(user, passwd)
-              ftp.set_pasv(True)
-              return ftp
+              for i in range(4):
+                  try:
+                      ftp = ftplib.FTP(host, timeout=45)
+                      ftp.login(user, passwd)
+                      ftp.set_pasv(True)
+                      return ftp
+                  except Exception as exc:
+                      print(f'connect retry {i+1}: {exc}', flush=True)
+                      time.sleep(2 * (i + 1))
+              raise RuntimeError('Gagal terhubung ke FTP server')
 
           ftp = connect()
           for stale in ('.ftp-deploy-sync-state.json', 'index2.html'):
               try:
                   ftp.delete(f'{root_dir}/{stale}')
-                  print(f'deleted stale: {stale}')
+                  print(f'deleted stale: {stale}', flush=True)
               except Exception:
                   pass
 
@@ -152,36 +158,41 @@ jobs:
           def ensure_dir(remote_dir):
               if remote_dir in created_dirs:
                   return
+              try:
+                  ftp.cwd(remote_dir)
+                  created_dirs.add(remote_dir)
+                  return
+              except ftplib.error_perm:
+                  pass
               cur = ''
               for p in [x for x in remote_dir.split('/') if x]:
                   cur += '/' + p
                   if cur not in created_dirs:
                       try:
-                          ftp.mkd(cur)
+                          ftp.cwd(cur)
                       except ftplib.error_perm:
-                          pass
+                          ftp.mkd(cur)
                       created_dirs.add(cur)
 
           for dirpath, _, filenames in sorted(os.walk(stage_dir)):
               rel_dir = os.path.relpath(dirpath, stage_dir).replace('\\', '/')
               remote_dir = root_dir if rel_dir == '.' else f'{root_dir}/{rel_dir}'
-              ensure_dir(remote_dir)
               for fn in sorted(filenames):
-                  if fn.endswith('.upload'):
+                  if fn.startswith('up_') or fn.endswith('.upload'):
                       continue
                   local_path = os.path.join(dirpath, fn)
                   rel_path = fn if rel_dir == '.' else f'{rel_dir}/{fn}'
                   if rel_path == 'api/config.php' and not db_ready:
                       continue
                   remote_path = f'{remote_dir}/{fn}'
-                  tmp_path = f'{remote_dir}/.{fn}.upload'
+                  tmp_path = f'{remote_dir}/up_{fn}'
                   local_size = os.path.getsize(local_path)
                   is_img = fn.lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif'))
 
                   if rel_path.startswith('vendor/'):
                       try:
                           if ftp.size(remote_path) == local_size and local_size > 0:
-                              print(f'skip (ok): {rel_path} ({local_size} B)')
+                              print(f'skip (ok): {rel_path} ({local_size} B)', flush=True)
                               continue
                       except Exception:
                           pass
@@ -189,6 +200,7 @@ jobs:
                   ok = False
                   for attempt in range(1, 5):
                       try:
+                          ensure_dir(remote_dir)
                           try:
                               ftp.delete(tmp_path)
                           except Exception:
@@ -198,7 +210,7 @@ jobs:
                           rsize = ftp.size(tmp_path)
                           valid = (rsize is not None and rsize > 0) if is_img else (rsize == local_size)
                           if not valid:
-                              print(f'retry {attempt} size mismatch {rel_path}: remote={rsize} local={local_size}')
+                              print(f'retry {attempt} size mismatch {rel_path}: remote={rsize} local={local_size}', flush=True)
                               try: ftp.delete(tmp_path)
                               except Exception: pass
                               time.sleep(0.5)
@@ -209,18 +221,17 @@ jobs:
                               pass
                           ftp.rename(tmp_path, remote_path)
                           note = f'server={rsize} B, local={local_size} B' if is_img and rsize != local_size else f'{local_size} B'
-                          print(f'uploaded ok: {rel_path} ({note})')
+                          print(f'uploaded ok: {rel_path} ({note})', flush=True)
                           ok = True
                           time.sleep(0.15)
                           break
                       except Exception as exc:
-                          print(f'retry {attempt} error {rel_path}: {exc}')
+                          print(f'retry {attempt} error {rel_path}: {exc}', flush=True)
                           try: ftp.quit()
                           except Exception: pass
-                          time.sleep(0.8)
+                          time.sleep(1.5)
                           ftp = connect()
                           created_dirs.clear()
-                          ensure_dir(remote_dir)
                   if not ok:
                       sys.exit(f'GAGAL unggah terverifikasi: {rel_path}')
 
@@ -228,5 +239,5 @@ jobs:
               ftp.quit()
           except Exception:
               pass
-          print('Semua file terunggah dan ukuran byte terverifikasi cocok.')
+          print('Semua file terunggah dan ukuran byte terverifikasi cocok.', flush=True)
           PY
