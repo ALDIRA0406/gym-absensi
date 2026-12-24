@@ -1,0 +1,135 @@
+<?php
+declare(strict_types=1);
+
+// Uji integrasi backend PHP (PDO SQLite di CI/lokal; struktur sama dengan MySQL di InfinityFree).
+define('GYM_API_TEST', true);
+
+$tmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'gym_api_test_' . bin2hex(random_bytes(4));
+mkdir($tmpDir, 0777, true);
+$dbFile = $tmpDir . DIRECTORY_SEPARATOR . 'test.sqlite';
+$cfgFile = $tmpDir . DIRECTORY_SEPARATOR . 'config.php';
+file_put_contents($cfgFile, "<?php return ['db_driver' => 'sqlite', 'db_path' => " . var_export($dbFile, true) . "];\n");
+putenv("GYM_CONFIG_PATH=$cfgFile");
+
+require_once __DIR__ . '/../api/index.php';
+
+$passed = 0;
+function ok(string $name, bool $cond, string $detail = ''): void {
+  global $passed;
+  if (!$cond) {
+    fwrite(STDERR, "  GAGAL $name $detail\n");
+    exit(1);
+  }
+  $passed++;
+  echo "  ok   $name\n";
+}
+
+function call_api(string $method, string $route, array $body = [], array $query = []): array {
+  $_GET = $query;
+  $raw = $method === 'POST' ? json_encode($body) : null;
+  return handle_api_request($method, $route, $raw);
+}
+
+echo "Uji API PHP\n";
+$st0 = call_api('GET', 'auth_status');
+ok('awal belum ada owner', $st0['dbReady'] === true && $st0['hasOwner'] === false && $st0['user'] === null);
+
+// 1. Setup owner
+$pdo = get_pdo();
+$resSetup = call_api('POST', 'setup_owner', [
+  'name' => 'Vano Owner',
+  'email' => 'owner@vanogym.test',
+  'password' => 'rahasia123',
+  'gymName' => 'Vano Gym Resmi',
+]);
+ok('setup owner berhasil', $resSetup['user']['role'] === 'owner');
+$stOwner = $pdo->query("SELECT token_hash FROM user_sessions LIMIT 1")->fetchColumn();
+ok('session tersimpan di DB', is_string($stOwner) && strlen($stOwner) === 64);
+
+// Simulasikan cookie dari session terbaru
+function login_as(PDO $pdo, string $email, string $pass): array {
+  // Buat token baru via login flow, tapi di CLI setcookie tidak menulis $_COOKIE, jadi sisipkan token langsung
+  $res = call_api('POST', 'login', ['email' => $email, 'password' => $pass]);
+  $tok = bin2hex(random_bytes(32));
+  $pdo->prepare('INSERT INTO user_sessions (id, token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?, ?)')
+      ->execute([uuid_v4(), hash('sha256', $tok), $res['user']['id'], date('c', time() + 3600), now_iso()]);
+  $_COOKIE[SESS_COOKIE] = $tok;
+  return $res;
+}
+
+login_as($pdo, 'owner@vanogym.test', 'rahasia123');
+
+// 2. Setup owner kedua harus ditolak (403)
+$deniedSecondOwner = false;
+try {
+  call_api('POST', 'setup_owner', ['name' => 'Hacker', 'email' => 'h@x.test', 'password' => '123456']);
+} catch (HttpException $e) {
+  $deniedSecondOwner = $e->status === 403;
+}
+ok('setup owner kedua ditolak', $deniedSecondOwner);
+
+// 3. Pengaturan jam buka full 00:00-23:59 agar tes scan jalan kapan saja
+$stSet = call_api('POST', 'settings_save', [
+  'gymName' => 'Vano Gym Resmi',
+  'openTime' => '00:00',
+  'closeTime' => '23:59',
+  'capacity' => 50,
+  'debounceSec' => 0,
+  'forgetHours' => 4,
+]);
+ok('simpan pengaturan berhasil', $stSet['data']['settings']['gymName'] === 'Vano Gym Resmi');
+
+// 4. Tambah member & cek kode/token
+$today = date('Y-m-d');
+$nextMonth = date('Y-m-d', strtotime('+29 days'));
+$mRes = call_api('POST', 'member_save', [
+  'name' => 'Raka Pratama',
+  'phone' => '08123456789',
+  'gender' => 'Laki-laki',
+  'status' => 'active',
+  'planId' => 'p-bulanan',
+  'start' => $today,
+  'end' => $nextMonth,
+  'note' => 'Member perdana',
+]);
+$m = $mRes['data']['members'][0];
+ok('member dibuat dengan kode GYM-0001 & token acak', $m['code'] === 'GYM-0001' && strlen($m['token']) === 20);
+
+// 5. Scan MASUK -> KELUAR -> sync revision
+$revBefore = $mRes['data']['rev'];
+$inRes = call_api('POST', 'scan', ['raw' => 'GYMQR:' . $m['token'], 'door' => 'Kamera HP']);
+ok('scan QR masuk berhasil', $inRes['result']['type'] === 'in' && $inRes['data']['rev'] > $revBefore);
+
+$syncSame = call_api('GET', 'sync', [], ['rev' => (string)$inRes['data']['rev']]);
+ok('sync unchanged saat rev sama', $syncSame['unchanged'] === true);
+
+$outRes = call_api('POST', 'scan', ['raw' => $m['code'], 'door' => 'Kamera HP']);
+ok('scan keluar berhasil', $outRes['result']['type'] === 'out');
+
+$syncNew = call_api('GET', 'sync', [], ['rev' => (string)$revBefore]);
+ok('sync mengirim data baru saat rev berbeda', $syncNew['unchanged'] === false && count($syncNew['data']['sessions']) === 1);
+
+// 6. Tambah akun staf & cek pembatasan hak akses staf
+call_api('POST', 'staff_create', [
+  'name' => 'Kasir Pagi',
+  'email' => 'kasir@vanogym.test',
+  'password' => 'kasir123',
+  'role' => 'staff',
+]);
+login_as($pdo, 'kasir@vanogym.test', 'kasir123');
+$staffForbidden = false;
+try {
+  call_api('POST', 'settings_save', ['gymName' => 'Hack', 'openTime' => '06:00', 'closeTime' => '22:00', 'capacity' => 10, 'debounceSec' => 60, 'forgetHours' => 4]);
+} catch (HttpException $e) {
+  $staffForbidden = $e->status === 403;
+}
+ok('staf ditolak ubah pengaturan owner', $staffForbidden);
+
+$staffScan = call_api('POST', 'scan', ['raw' => 'Raka Pratama', 'door' => 'Input manual', 'allowName' => true]);
+ok('staf bisa scan member', $staffScan['result']['type'] === 'in');
+
+$manOut = call_api('POST', 'manual_checkout', ['sessionId' => $staffScan['result']['sessionId'], 'reason' => 'lupa scan']);
+ok('keluarkan manual dicatat ke audit', $manOut['data']['audit'][0]['action'] === 'Keluarkan manual');
+
+echo "\n$passed uji API PHP lulus\n";
+@unlink($dbFile); @unlink($cfgFile); @rmdir($tmpDir);

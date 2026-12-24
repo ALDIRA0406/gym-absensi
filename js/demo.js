@@ -1,7 +1,7 @@
 // Data demo (berlabel DEMO, bisa dihapus). Dipakai untuk mencoba laporan dan Excel sebelum data nyata ada.
 
 import { getDb, save, newMember, DEFAULT_PLANS } from './store.js';
-import { uid, dateKey, addDays, startOfDay, atTime } from './util.js';
+import { uid, randomToken, dateKey, addDays, startOfDay, atTime } from './util.js';
 
 // Pengacak deterministik agar hasil demo konsisten.
 function rng(seed) {
@@ -20,11 +20,10 @@ export function hasDemo() {
   return d.members.some((m) => m.demo) || d.sessions.some((s) => s.demo);
 }
 
-export function seedDemo(now = new Date()) {
-  const d = getDb();
+export function buildDemoData(settings, now = new Date(), createMemberFn = null) {
   const rand = rng(20261224);
   const today = startOfDay(now);
-  const { openTime, closeTime } = d.settings;
+  const { openTime, closeTime } = settings;
 
   const specs = [
     { plan: 'p-3bulan', startAgo: 40, freq: 0.8 },
@@ -32,8 +31,8 @@ export function seedDemo(now = new Date()) {
     { plan: 'p-bulanan', startAgo: 25, freq: 0.5 },
     { plan: 'p-6bulan', startAgo: 60, freq: 0.9 },
     { plan: 'p-tahunan', startAgo: 90, freq: 0.6 },
-    { plan: 'p-bulanan', startAgo: 28, freq: 0.4 }, // segera berakhir
-    { plan: 'p-bulanan', startAgo: 45, freq: 0.5 }, // sudah berakhir
+    { plan: 'p-bulanan', startAgo: 28, freq: 0.4 },
+    { plan: 'p-bulanan', startAgo: 45, freq: 0.5 },
     { plan: 'p-3bulan', startAgo: 10, freq: 0.75 },
     { plan: 'p-bulanan', startAgo: 12, freq: 0.3, status: 'blacklist' },
     { plan: 'p-mingguan', startAgo: 3, freq: 0.9 },
@@ -44,7 +43,9 @@ export function seedDemo(now = new Date()) {
     const start = addDays(today, -sp.startAgo);
     const end = addDays(start, plan.days - 1);
     const created = atTime(start, '09:00');
-    return newMember({
+    const fields = {
+      id: uid(),
+      token: randomToken(20),
       name: `Member Demo ${String(i + 1).padStart(2, '0')}`,
       phone: '',
       gender: i % 2 ? 'Perempuan' : 'Laki-laki',
@@ -53,16 +54,19 @@ export function seedDemo(now = new Date()) {
       end: dateKey(end),
       status: sp.status ?? 'active',
       note: 'DATA DEMO',
+      photo: null,
       createdAt: created.toISOString(),
       demo: true,
-      _freq: sp.freq,
-      _startAgo: sp.startAgo,
-    });
+    };
+    const m = createMemberFn ? createMemberFn(fields) : fields;
+    m._freq = sp.freq;
+    m._startAgo = sp.startAgo;
+    return m;
   });
 
   const [oh, om] = openTime.split(':').map(Number);
   const [ch] = closeTime.split(':').map(Number);
-  const newSessions = [];
+  const sessions = [];
   for (const m of members) {
     const freq = m._freq;
     const startAgo = m._startAgo;
@@ -73,7 +77,6 @@ export function seedDemo(now = new Date()) {
       const day = addDays(today, -ago);
       if (dateKey(day) > m.end) continue;
       if (rand() > freq) continue;
-      // jam masuk condong ke pagi (06-09) dan sore (17-20)
       const peak = rand() < 0.5 ? 6 + rand() * 3 : 17 + rand() * 3;
       const inH = Math.min(Math.max(peak, oh + om / 60), ch - 1.5);
       const tin = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(inH), Math.floor((inH % 1) * 60), Math.floor(rand() * 60));
@@ -90,27 +93,36 @@ export function seedDemo(now = new Date()) {
         s.out = tout.toISOString();
         s.outType = 'scan';
       }
-      newSessions.push(s);
+      sessions.push(s);
     }
   }
-  newSessions.sort((a, b) => new Date(a.in) - new Date(b.in));
-  d.sessions.push(...newSessions);
-  d.sessions.sort((a, b) => new Date(a.in) - new Date(b.in));
+  sessions.sort((a, b) => new Date(a.in) - new Date(b.in));
 
-  // beberapa penolakan nyata dari data demo (member berakhir & blacklist)
   const expired = members[6];
   const black = members[8];
+  const denied = [];
   for (let i = 0; i < 4; i++) {
     const day = addDays(today, -i * 3 - 1);
-    d.denied.push({
+    denied.push({
       id: uid(), memberId: expired.id, raw: expired.token, at: atTime(day, '18:10').toISOString(),
       reason: 'Paket sudah berakhir', door: 'Kamera HP', demo: true,
     });
   }
-  d.denied.push({
+  denied.push({
     id: uid(), memberId: black.id, raw: black.token, at: atTime(addDays(today, -2), '07:20').toISOString(),
     reason: 'Member di-blacklist', door: 'Kamera HP', demo: true,
   });
+  denied.sort((a, b) => new Date(a.at) - new Date(b.at));
+
+  return { members, sessions, denied };
+}
+
+export function seedDemo(now = new Date()) {
+  const d = getDb();
+  const { members, sessions, denied } = buildDemoData(d.settings, now, (f) => newMember(f));
+  d.sessions.push(...sessions);
+  d.sessions.sort((a, b) => new Date(a.in) - new Date(b.in));
+  d.denied.push(...denied);
   d.denied.sort((a, b) => new Date(a.at) - new Date(b.at));
   save();
   return members.length;

@@ -124,7 +124,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 label.field { display: grid; gap: 4px; font-weight: 500; font-size: .92rem; }
 .field > span.hint { font-weight: 400; color: var(--muted); font-size: .82rem; }
-input[type='text'], input[type='search'], input[type='tel'], input[type='number'], input[type='date'], input[type='time'], select, textarea {
+input[type='text'], input[type='search'], input[type='tel'], input[type='email'], input[type='password'], input[type='number'], input[type='date'], input[type='time'], select, textarea {
   min-height: var(--tap); padding: 8px 10px; background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--r-sm); width: 100%; font-weight: 400;
 }
@@ -163,6 +163,7 @@ tr.row-link:hover td { background: var(--surface-2); }
 .empty strong { font-size: 1.05rem; }
 .empty p { color: var(--muted); max-width: 60ch; }
 .notice { padding: 12px 14px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface-2); font-size: .93rem; }
+.notice.ok { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 .notice.warn { background: var(--warn-bg); color: var(--warn); border-color: transparent; }
 .notice.bad { background: var(--bad-bg); color: var(--bad); border-color: transparent; }
 
@@ -243,6 +244,19 @@ dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; fle
 .defs { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; }
 .defs dd { margin: 0; }
 .plan-row { display: grid; grid-template-columns: 2fr 1fr 1.4fr auto; gap: 10px; align-items: end; }
+
+/* ---------- Auth & sinkronisasi ---------- */
+body.auth-mode .sidebar, body.auth-mode .topbar { display: none; }
+body.auth-mode .shell { grid-template-columns: 1fr; }
+body.auth-mode .page { max-width: 100%; padding: 24px 16px; min-height: 100vh; display: grid; place-items: center; }
+.auth-card { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 24px; display: grid; gap: 16px; }
+.auth-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+.auth-head .btn { flex: none; white-space: nowrap; }
+.auth-head strong { display: block; font-size: 1.25rem; }
+.auth-form { display: grid; gap: 12px; }
+.sync-ok { color: var(--ok); font-weight: 600; }
+.sync-warn { color: var(--warn); font-weight: 600; }
+.sync-bad { color: var(--bad); font-weight: 600; }
 
 /* ---------- Mobile ---------- */
 @media (max-width: 900px) {

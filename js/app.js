@@ -1,7 +1,11 @@
 // Aplikasi utama: router dan halaman-halaman.
 
 import {
-  getDb, save, load, onChange, newMember, findMemberById, findPlan, addAudit, replaceAll, resetAll, removeDemo, STORAGE_MODE,
+  getDb, save, saveTheme, load, onChange, newMember, findMemberById, findPlan, addAudit,
+  replaceAll, resetAll, removeDemo, STORAGE_MODE, initStorage, setupOwner, login, logout,
+  syncNow, scanRemote, manualCheckoutRemote, saveMemberRemote, extendMemberRemote,
+  saveSettingsRemote, savePlansRemote, createStaffRemote, toggleStaffRemote,
+  seedDemoRemote, clearDemoRemote, importBackupRemote, getLocalLegacySnapshot,
 } from './store.js';
 import {
   esc, DAYS, MONTHS, fmtDate, fmtDateLong, timeStr, fmtDur, dateKey, parseDateKey, addDays, startOfDay, pad,
@@ -15,17 +19,18 @@ import {
   periodRange, sessionsIn, deniedIn, summarize, distribution, distributionQuestion, memberRecap, daysSinceLastVisit,
   countableDuration,
 } from './report.js';
-import { seedDemo, hasDemo } from './demo.js';
+import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=7';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=8';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
 
 let view = $('#view');
 let leave = null; // dibersihkan saat pindah halaman
+let onSyncView = null; // diperbarui saat sinkron latar berjalan
 
-/* ============================== Router ============================== */
+/* ============================== Router & Auth ============================== */
 
 const NAV = [
   { group: 'Harian', items: [
@@ -59,24 +64,212 @@ function parseHash() {
   return { name: VIEWS[name] ? name : 'checkin', arg };
 }
 
+function syncStatusHtml(compact = false) {
+  if (!STORAGE_MODE.online) {
+    return compact ? 'Mode lokal (browser ini saja)' : '<b>MODE DEMO.</b> Data tersimpan di browser ini saja, belum online.';
+  }
+  if (STORAGE_MODE.queueCount > 0) {
+    return `<span class="sync-warn">Offline · ${STORAGE_MODE.queueCount} scan menunggu sinkron</span>`;
+  }
+  if (STORAGE_MODE.syncError) {
+    return `<span class="sync-bad">Gagal sinkron · ${esc(STORAGE_MODE.syncError)}</span>`;
+  }
+  const ts = STORAGE_MODE.lastSyncAt ? timeStr(STORAGE_MODE.lastSyncAt) : '';
+  return `<span class="sync-ok">Online · Sinkron ${ts}</span>`;
+}
+
+function updateChrome() {
+  const d = getDb();
+  $('#brand-name').textContent = d.settings.gymName;
+  const isAuthUser = STORAGE_MODE.online && STORAGE_MODE.user;
+  const roleLabel = isAuthUser ? (STORAGE_MODE.user.role === 'owner' ? 'Owner' : 'Staf') : 'Petugas';
+  $('#staff-note').textContent = `${roleLabel}: ${isAuthUser ? STORAGE_MODE.user.name : d.settings.staffName}`;
+  const themeText = d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap';
+  $('#theme-btn').textContent = themeText;
+  const authTheme = $('#auth-theme');
+  if (authTheme) authTheme.textContent = themeText;
+  const logoutBtn = $('#logout-btn');
+  if (logoutBtn) logoutBtn.hidden = !isAuthUser;
+  const note = $('#storage-note');
+  if (note) note.innerHTML = syncStatusHtml(false);
+  const foot = $('#sync-foot');
+  if (foot) {
+    foot.hidden = !STORAGE_MODE.online;
+    if (STORAGE_MODE.online) foot.innerHTML = syncStatusHtml(true);
+  }
+  refreshNavCount();
+}
+
+function toggleTheme() {
+  const d = getDb();
+  const next = d.settings.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  saveTheme(next);
+  if (!STORAGE_MODE.online) save();
+  updateChrome();
+}
+
+function renderAuthCard(title, sub, bodyHtml) {
+  const d = getDb();
+  view.innerHTML = `
+    <div class="auth-card">
+      <div class="auth-head">
+        <div>
+          <strong>${esc(d.settings.gymName || 'Vano Gym')}</strong>
+          <span class="muted">${esc(sub)}</span>
+        </div>
+        <button class="btn small" id="auth-theme" type="button">${d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}</button>
+      </div>
+      <h1>${esc(title)}</h1>
+      ${bodyHtml}
+    </div>`;
+  $('#auth-theme').addEventListener('click', toggleTheme);
+}
+
+function viewDbPending() {
+  const notCfg = !STORAGE_MODE.dbConfigured;
+  renderAuthCard(
+    notCfg ? 'Menunggu konfigurasi database' : 'Koneksi database gagal',
+    'Absensi QR Online · MySQL',
+    `<div class="notice ${notCfg ? 'warn' : 'bad'}">
+      ${notCfg
+        ? '<b>Server web sudah aktif</b>, tetapi koneksi MySQL (<code>api/config.php</code>) belum terpasang. Masukkan <code>DB_HOST</code> dan <code>DB_NAME</code> dari Control Panel InfinityFree terlebih dahulu.'
+        : '<b>Konfigurasi database ditemukan</b>, tetapi koneksi ke MySQL gagal. Periksa nama host, nama database, username, dan password MySQL Anda.'}
+    </div>
+    <button class="btn primary" id="retry-conn" type="button">Periksa ulang koneksi</button>`
+  );
+  $('#retry-conn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Memeriksa...';
+    await initStorage();
+    route();
+  });
+}
+
+function viewSetupOwner() {
+  renderAuthCard(
+    'Buat Akun Pemilik',
+    'Pendaftaran pertama · Sekali saja',
+    `<div class="notice">Setelah akun Owner dibuat, pendaftaran umum otomatis ditutup. Akun kasir atau staf bisa ditambahkan kapan saja di menu <b>Pengaturan</b>.</div>
+    <form class="auth-form" id="f-owner">
+      <div class="notice bad" id="auth-err" role="alert" hidden></div>
+      <label class="field">Nama gym<input name="gymName" type="text" required value="${esc(getDb().settings.gymName || 'Vano Gym')}"></label>
+      <label class="field">Nama lengkap pemilik<input name="name" type="text" required placeholder="Contoh: Budi Santoso" autocomplete="name"></label>
+      <label class="field">Email<input name="email" type="email" required placeholder="pemilik@gym.com" autocomplete="username"></label>
+      <label class="field">Password<input name="password" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
+      <label class="field">Ulangi password<input name="password2" type="password" required minlength="6" placeholder="Ketik ulang password" autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Buat Akun Owner &amp; Masuk</button>
+    </form>`
+  );
+  $('#f-owner').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const btn = $('[type=submit]', form);
+    const errEl = $('#auth-err', form);
+    const fd = new FormData(form);
+    const password = String(fd.get('password') || '');
+    const password2 = String(fd.get('password2') || '');
+    errEl.hidden = true;
+    if (password !== password2) {
+      errEl.textContent = 'Konfirmasi password tidak cocok.';
+      errEl.hidden = false;
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Menyiapkan akun...';
+    try {
+      await setupOwner({
+        gymName: String(fd.get('gymName') || '').trim(),
+        name: String(fd.get('name') || '').trim(),
+        email: String(fd.get('email') || '').trim(),
+        password,
+      });
+      toast('Akun Owner dibuat dan tersambung ke database online.');
+      route();
+    } catch (err) {
+      errEl.textContent = err.message || 'Gagal membuat akun.';
+      errEl.hidden = false;
+      btn.disabled = false;
+      btn.textContent = 'Buat Akun Owner & Masuk';
+    }
+  });
+}
+
+function viewLogin() {
+  renderAuthCard(
+    'Masuk Sistem Absensi',
+    'Data member & laporan tersinkron online',
+    `<form class="auth-form" id="f-login">
+      <div class="notice bad" id="auth-err" role="alert" hidden></div>
+      <label class="field">Email<input name="email" type="email" required placeholder="nama@gym.com" autocomplete="username"></label>
+      <label class="field">Password<input name="password" type="password" required placeholder="Password akun" autocomplete="current-password"></label>
+      <button class="btn primary" type="submit">Masuk</button>
+    </form>
+    <p class="muted" style="font-size:.88rem">Gunakan akun Owner atau Staf yang terdaftar. Hubungi Owner jika lupa password.</p>`
+  );
+  $('#f-login').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const btn = $('[type=submit]', form);
+    const errEl = $('#auth-err', form);
+    const fd = new FormData(form);
+    errEl.hidden = true;
+    btn.disabled = true;
+    btn.textContent = 'Memeriksa...';
+    try {
+      await login({ email: String(fd.get('email') || '').trim(), password: String(fd.get('password') || '') });
+      route();
+    } catch (err) {
+      errEl.textContent = err.message || 'Gagal masuk.';
+      errEl.hidden = false;
+      btn.disabled = false;
+      btn.textContent = 'Masuk';
+    }
+  });
+}
+
 async function route() {
   if (leave) { try { await leave(); } catch { /* abaikan */ } leave = null; }
-  const { name, arg } = parseHash();
-  document.title = `${TITLES[name]} · ${getDb().settings.gymName}`;
-  renderNav(name === 'member' ? 'members' : name);
+  onSyncView = null;
   document.body.classList.remove('nav-open');
   $('#menu-btn').setAttribute('aria-expanded', 'false');
   // Elemen baru agar semua event listener halaman sebelumnya ikut hilang.
   const fresh = view.cloneNode(false);
   view.replaceWith(fresh);
   view = fresh;
+
+  if (STORAGE_MODE.online && (!STORAGE_MODE.dbConfigured || !STORAGE_MODE.dbReady)) {
+    document.body.classList.add('auth-mode');
+    document.title = `Koneksi Database · ${getDb().settings.gymName}`;
+    viewDbPending();
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (STORAGE_MODE.online && !STORAGE_MODE.hasOwner) {
+    document.body.classList.add('auth-mode');
+    document.title = `Buat Akun Pemilik · ${getDb().settings.gymName}`;
+    viewSetupOwner();
+    window.scrollTo(0, 0);
+    return;
+  }
+  if (STORAGE_MODE.online && !STORAGE_MODE.user) {
+    document.body.classList.add('auth-mode');
+    document.title = `Masuk · ${getDb().settings.gymName}`;
+    viewLogin();
+    window.scrollTo(0, 0);
+    return;
+  }
+
+  document.body.classList.remove('auth-mode');
+  const { name, arg } = parseHash();
+  document.title = `${TITLES[name]} · ${getDb().settings.gymName}`;
+  renderNav(name === 'member' ? 'members' : name);
   VIEWS[name](arg);
   window.scrollTo(0, 0);
 }
 
 function renderNav(active) {
-  const d = getDb();
-  $('#brand-name').textContent = d.settings.gymName;
   $('#nav').innerHTML = NAV.map(
     (g) => `<div class="nav-group"><div class="nav-label">${g.group}</div>${g.items
       .map(
@@ -86,10 +279,7 @@ function renderNav(active) {
       )
       .join('')}</div>`
   ).join('');
-  $('#staff-note').textContent = `Petugas: ${d.settings.staffName}`;
-  $('#theme-btn').textContent = d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap';
-  const note = $('#storage-note');
-  note.innerHTML = STORAGE_MODE.online ? '' : `<b>MODE DEMO.</b> Data tersimpan di browser ini saja, belum online.`;
+  updateChrome();
 }
 
 function refreshNavCount() {
@@ -122,12 +312,15 @@ function setupShell() {
       $('#menu-btn').setAttribute('aria-expanded', 'false');
     }
   });
-  $('#theme-btn').addEventListener('click', () => {
-    const d = getDb();
-    d.settings.theme = d.settings.theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', d.settings.theme);
-    save();
-    renderNav(parseHash().name === 'member' ? 'members' : parseHash().name);
+  $('#theme-btn').addEventListener('click', toggleTheme);
+  $('#logout-btn').addEventListener('click', async () => {
+    await stopScan();
+    await logout();
+    if (location.hash && location.hash !== '#/checkin') {
+      history.replaceState(null, '', '#/checkin');
+    }
+    toast('Anda sudah keluar.');
+    route();
   });
   tickClock();
   setInterval(tickClock, 1000);
@@ -154,13 +347,13 @@ function recentEvents(limit = 10) {
 
 function viewCheckin() {
   const d = getDb();
-  const noMembers = d.members.length === 0;
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   view.innerHTML = `
     <div class="page-head">
       <div class="grow"><h1>Check-in</h1><p>Scan QR kartu member. Scan pertama dicatat MASUK, scan berikutnya KELUAR.</p></div>
       <div class="occupancy" id="occ" aria-live="polite"></div>
     </div>
-    ${noMembers ? `<div class="notice warn" style="margin-bottom:16px">Belum ada member. <a href="#/members">Tambah member</a> atau <a href="#/settings">isi data demo di Pengaturan</a> untuk mencoba.</div>` : ''}
+    <div id="checkin-notices"></div>
     <div class="checkin">
       <section class="panel scanner" aria-label="Pemindai QR">
         <div id="reader"><div class="reader-idle"><span>Kamera mati. Ketuk <b>Nyalakan kamera</b>, lalu arahkan QR kartu member ke kamera.</span></div></div>
@@ -201,6 +394,19 @@ function viewCheckin() {
   const resultEl = $('#result');
   const readerEl = $('#reader');
   const idleHtml = readerEl.innerHTML;
+
+  const renderNotices = () => {
+    const cur = getDb();
+    const parts = [];
+    if (cur.members.length === 0) {
+      parts.push(`<div class="notice warn" style="margin-bottom:12px">Belum ada member. <a href="#/members">Tambah member</a>${isOwner ? ' atau <a href="#/settings">isi data demo di Pengaturan</a>' : ''}.</div>`);
+    }
+    if (STORAGE_MODE.online && STORAGE_MODE.queueCount > 0) {
+      parts.push(`<div class="notice warn" style="margin-bottom:12px">Ada <b>${STORAGE_MODE.queueCount} scan tersimpan offline</b> dan akan dikirim otomatis ke server saat koneksi pulih.</div>`);
+    }
+    $('#checkin-notices').innerHTML = parts.join('');
+    $('#member-list').innerHTML = cur.members.map((m) => `<option value="${esc(m.code)}">${esc(m.name)}</option>`).join('');
+  };
 
   const renderOcc = () => {
     const n = openSessions().length;
@@ -267,6 +473,11 @@ function viewCheckin() {
         <div class="big" style="font-size:1.8rem">PILIH MEMBER</div>
         <p>Ditemukan ${res.matches.length} member dengan nama <b>${esc(res.query)}</b>. Ketuk salah satu:</p>
         <div class="row">${res.matches.slice(0, 8).map((x) => `<button class="btn" type="button" data-pick-code="${esc(x.code)}">${esc(x.name)} (${esc(x.code)})</button>`).join('')}</div>`;
+    } else if (res.type === 'queued') {
+      resultEl.className = 'result ignored';
+      resultEl.innerHTML = `
+        <div class="big" style="font-size:1.8rem">TERSIMPAN OFFLINE</div>
+        <p>Koneksi internet terputus sementara. Scan (<b>${esc(res.raw ?? '')}</b>) masuk antrean perangkat ini (${res.queueCount} menunggu) dan akan dikirim otomatis ke database online saat tersambung kembali.</p>`;
     } else {
       resultEl.className = 'result denied';
       resultEl.innerHTML = `
@@ -278,19 +489,31 @@ function viewCheckin() {
     }
   };
 
-  let lastRaw = '', lastRawAt = 0;
-  const handle = (raw, door, allowName = false) => {
+  let lastRaw = '', lastRawAt = 0, scanningBusy = false;
+  const handle = async (raw, door, allowName = false) => {
     const t = Date.now();
     if (raw === lastRaw && t - lastRawAt < 3000) return; // QR yang sama masih di depan kamera
+    if (scanningBusy) return;
     lastRaw = raw; lastRawAt = t;
-    const res = processScan(raw, { door, allowName });
-    renderResult(res);
-    if (res.type !== 'ambiguous') beep(res.type);
-    renderOcc();
-    renderRecent();
+    scanningBusy = true;
+    try {
+      const res = STORAGE_MODE.online
+        ? await scanRemote(raw, { door, allowName })
+        : processScan(raw, { door, allowName });
+      renderResult(res);
+      beep(res.type === 'queued' ? 'in' : res.type === 'ambiguous' ? 'ignored' : res.type);
+      renderOcc();
+      renderRecent();
+      renderNotices();
+    } catch (err) {
+      toast(`Gagal mencatat scan: ${err.message}`, 5000);
+    } finally {
+      scanningBusy = false;
+    }
   };
 
-  renderIdle(); renderOcc(); renderRecent();
+  renderNotices(); renderIdle(); renderOcc(); renderRecent();
+  onSyncView = () => { renderNotices(); renderOcc(); renderRecent(); };
 
   $('#manual').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -452,7 +675,9 @@ function viewCheckin() {
     }
   });
 
-  const timer = setInterval(() => { if (autoCloseStale()) { renderOcc(); renderRecent(); } }, 30000);
+  const timer = setInterval(() => {
+    if (!STORAGE_MODE.online && autoCloseStale()) { renderOcc(); renderRecent(); }
+  }, 30000);
   leave = async () => { clearInterval(timer); await stopScan(); };
 }
 
@@ -467,7 +692,7 @@ function viewPresence() {
     <section class="panel"><div class="table-wrap" id="list"></div></section>`;
 
   const render = () => {
-    autoCloseStale();
+    if (!STORAGE_MODE.online) autoCloseStale();
     const d = getDb();
     const open = openSessions().sort((a, b) => new Date(a.in) - new Date(b.in));
     const cap = d.settings.capacity;
@@ -492,6 +717,7 @@ function viewPresence() {
       .join('')}</tbody></table>`;
   };
   render();
+  onSyncView = () => render();
   const timer = setInterval(render, 30000);
   leave = () => clearInterval(timer);
 
@@ -505,10 +731,11 @@ function viewPresence() {
        <p class="muted">Dipakai jika member lupa scan keluar. Jam keluar dicatat sekarang dan alasan masuk ke audit log.</p>
        <label class="field">Alasan (wajib)<input name="reason" type="text" required placeholder="Contoh: lupa scan saat pulang"></label>
        <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Keluarkan</button></div>`,
-      (fd, close) => {
+      async (fd, close) => {
         const reason = String(fd.get('reason')).trim();
         if (!reason) throw new Error('Alasan wajib diisi.');
-        manualCheckout(s.id, reason);
+        if (STORAGE_MODE.online) await manualCheckoutRemote(s.id, reason);
+        else manualCheckout(s.id, reason);
         close();
         toast('Member dikeluarkan dan tercatat.');
         render();
@@ -567,6 +794,9 @@ async function saveMemberFromForm(fd, existing) {
   if ((fields.start && !fields.end) || (!fields.start && fields.end)) throw new Error('Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
   const file = fd.get('photo');
   if (file && file.size) fields.photo = await resizePhoto(file);
+  if (STORAGE_MODE.online) {
+    return await saveMemberRemote(fields, existing?.id ?? '');
+  }
   let m;
   if (existing) {
     Object.assign(existing, fields);
@@ -581,10 +811,11 @@ async function saveMemberFromForm(fd, existing) {
 }
 
 function viewMembers() {
-  const d = getDb();
+  const initD = getDb();
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   view.innerHTML = `
     <div class="page-head">
-      <div class="grow"><h1>Daftar member</h1><p>${d.members.length} member terdaftar. Ketuk baris untuk melihat kartu QR dan riwayat.</p></div>
+      <div class="grow"><h1>Daftar member</h1><p id="members-sub">${initD.members.length} member terdaftar. Ketuk baris untuk melihat kartu QR dan riwayat.</p></div>
       <button class="btn primary" id="add" type="button">Tambah member</button>
     </div>
     <div class="row" style="margin-bottom:14px">
@@ -600,6 +831,8 @@ function viewMembers() {
     <section class="panel"><div class="table-wrap" id="tbl"></div></section>`;
 
   const render = () => {
+    const d = getDb();
+    $('#members-sub').textContent = `${d.members.length} member terdaftar. Ketuk baris untuk melihat kartu QR dan riwayat.`;
     const q = $('#q').value.trim().toLowerCase();
     const f = $('#flt').value;
     const now = new Date();
@@ -616,7 +849,7 @@ function viewMembers() {
       return true;
     });
     if (!d.members.length) {
-      $('#tbl').innerHTML = `<div class="empty"><strong>Belum ada member.</strong><p>Tambahkan member pertama untuk membuat kartu QR. Atau isi data demo untuk mencoba laporan dan Excel lebih dulu.</p><div class="row"><button class="btn primary" id="add2" type="button">Tambah member</button><a class="btn" href="#/settings">Isi data demo</a></div></div>`;
+      $('#tbl').innerHTML = `<div class="empty"><strong>Belum ada member.</strong><p>Tambahkan member pertama untuk membuat kartu QR.${isOwner ? ' Atau isi data demo untuk mencoba laporan dan Excel lebih dulu.' : ''}</p><div class="row"><button class="btn primary" id="add2" type="button">Tambah member</button>${isOwner ? '<a class="btn" href="#/settings">Isi data demo</a>' : ''}</div></div>`;
       $('#add2').addEventListener('click', () => $('#add').click());
       return;
     }
@@ -632,6 +865,7 @@ function viewMembers() {
       .join('')}</tbody></table>`;
   };
   render();
+  onSyncView = () => render();
   $('#q').addEventListener('input', render);
   $('#flt').addEventListener('change', render);
   view.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; });
@@ -732,16 +966,29 @@ function viewMember(id) {
        <p class="muted">Jika paket masih aktif, masa baru dihitung mulai sehari setelah tanggal berakhir. Jika sudah berakhir, dihitung mulai hari ini.</p>
        <label class="field">Pilih paket<select name="planId" required>${d.plans.map((p) => `<option value="${p.id}" ${p.id === m.planId ? 'selected' : ''}>${esc(p.name)} (${p.days} hari)${p.price != null ? ' · ' + rupiah(p.price) : ''}</option>`).join('')}</select></label>
        <div class="dialog-actions"><button class="btn" type="button" data-close>Batal</button><button class="btn primary" type="submit">Perpanjang</button></div>`,
-      (fd, close) => {
+      async (fd, close) => {
         const p = findPlan(String(fd.get('planId')));
         if (!p) throw new Error('Pilih paket.');
-        extendMembership(m, p);
+        let endYmd;
+        if (STORAGE_MODE.online) {
+          endYmd = await extendMemberRemote(m.id, p.id);
+        } else {
+          extendMembership(m, p);
+          endYmd = m.end;
+        }
         close();
-        toast(`Paket diperpanjang sampai ${fmtDate(parseDateKey(m.end))}.`);
+        toast(`Paket diperpanjang sampai ${fmtDate(parseDateKey(endYmd))}.`);
         route();
       }
     );
   });
+  let renderedRev = STORAGE_MODE.rev;
+  onSyncView = () => {
+    if (STORAGE_MODE.rev !== renderedRev) {
+      renderedRev = STORAGE_MODE.rev;
+      route();
+    }
+  };
 }
 
 /* ============================== Riwayat ============================== */
@@ -798,6 +1045,7 @@ function viewHistory() {
     }
   };
   render();
+  onSyncView = () => render();
   $('#from').addEventListener('change', (e) => { histState.from = e.target.value; render(); });
   $('#to').addEventListener('change', (e) => { histState.to = e.target.value; render(); });
   $('#q').addEventListener('input', (e) => { histState.q = e.target.value; render(); });
@@ -834,7 +1082,7 @@ function viewReports() {
           <label class="field" style="width:140px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
           <button class="btn primary" id="xl" type="button" style="align-self:flex-end">Unduh Excel (.xlsx)</button>
         </div>
-        <p class="muted">Google Sheets otomatis belum aktif pada versi demo ini. Lihat Pengaturan.</p>
+        <p class="muted">${STORAGE_MODE.online ? 'Semua data tersimpan di database online dan dapat diunduh menjadi file Excel (.xlsx) kapan saja.' : 'Mode demo: Google Sheets otomatis belum aktif. Unduh file Excel (.xlsx) di atas untuk membuka di Excel atau Google Sheets.'}</p>
       </div>
     </section>`;
 
@@ -872,6 +1120,16 @@ function viewReports() {
       </div>` : `<div class="panel"><div class="empty"><strong>Belum ada kunjungan pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK di halaman Check-in. Untuk mencoba tampilan laporan, isi data demo di Pengaturan.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/settings">Pengaturan</a></div></div></div>`}`;
   };
   render();
+  onSyncView = () => {
+    const sel = $('#xl-year');
+    const prev = sel.value;
+    const ys = new Set([new Date().getFullYear()]);
+    getDb().sessions.forEach((s) => ys.add(new Date(s.in).getFullYear()));
+    const opts = [...ys].sort().reverse();
+    sel.innerHTML = opts.map((y) => `<option>${y}</option>`).join('');
+    if (opts.some((y) => String(y) === prev)) sel.value = prev;
+    render();
+  };
 
   view.addEventListener('click', (e) => {
     const k = e.target.closest('[data-kind]');
@@ -898,17 +1156,75 @@ function viewReports() {
 
 /* ============================== Pengaturan ============================== */
 
+function renderSyncDetail() {
+  if (!STORAGE_MODE.online) return '';
+  const ts = STORAGE_MODE.lastSyncAt ? timeStr(STORAGE_MODE.lastSyncAt) : 'Belum';
+  return `Revisi server: <b>#${STORAGE_MODE.rev}</b> · Terakhir sinkron: <b>${ts}</b> · Antrean offline: <b>${STORAGE_MODE.queueCount}</b>${
+    STORAGE_MODE.syncError ? ` · <span class="sync-bad">${esc(STORAGE_MODE.syncError)}</span>` : ''
+  }`;
+}
+
 function viewSettings() {
   const d = getDb();
   const s = d.settings;
   const demo = hasDemo();
+  const online = STORAGE_MODE.online;
+  const user = STORAGE_MODE.user;
+  const isOwner = !online || user?.role === 'owner';
+  const legacy = online ? getLocalLegacySnapshot() : null;
+
+  if (online && !isOwner) {
+    view.innerHTML = `
+      <div class="page-head"><div class="grow"><h1>Pengaturan</h1><p>Informasi akun petugas dan sinkronisasi database online.</p></div></div>
+      <div style="display:grid;gap:18px;max-width:720px">
+        <section class="panel"><div class="panel-head"><h2>Akun aktif</h2></div><div class="panel-body" style="display:grid;gap:12px">
+          <dl class="defs">
+            <dt class="muted">Nama</dt><dd>${esc(user?.name ?? s.staffName)}</dd>
+            <dt class="muted">Email</dt><dd>${esc(user?.email ?? '—')}</dd>
+            <dt class="muted">Peran</dt><dd><span class="chip">Staf / Kasir</span></dd>
+          </dl>
+          <div><button class="btn danger" id="settings-logout" type="button">Keluar akun</button></div>
+        </div></section>
+        <div class="notice">Pengaturan jam operasional, paket keanggotaan, pengelolaan akun staf, dan pemulihan database hanya dapat diubah oleh akun <b>Owner</b>.</div>
+        <section class="panel"><div class="panel-head"><h2>Status sinkronisasi</h2></div><div class="panel-body" style="display:grid;gap:12px">
+          <div class="notice ok"><b>Database online aktif.</b> Semua absensi langsung tersimpan di server dan sinkron antar perangkat.</div>
+          <p class="muted" id="sync-detail">${renderSyncDetail()}</p>
+          <div class="row">
+            <button class="btn" id="sync-now-btn" type="button">Sinkronkan sekarang</button>
+            <button class="btn" id="backup" type="button">Unduh cadangan (.json)</button>
+          </div>
+        </div></section>
+      </div>`;
+    onSyncView = () => { const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail(); };
+    $('#settings-logout').addEventListener('click', () => $('#logout-btn').click());
+    $('#sync-now-btn').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = 'Menyinkronkan...';
+      await syncNow();
+      btn.disabled = false; btn.textContent = 'Sinkronkan sekarang';
+      const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail();
+      toast('Sinkronisasi selesai.');
+    });
+    $('#backup').addEventListener('click', () => {
+      const blob = new Blob([JSON.stringify(getDb(), null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `cadangan-absensi-gym-${dateKey(new Date())}.json`;
+      document.body.appendChild(a); a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    });
+    return;
+  }
+
   view.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Pengaturan</h1><p>Data gym, aturan check-in, paket, dan cadangan data.</p></div></div>
+    <div class="page-head"><div class="grow"><h1>Pengaturan</h1><p>Data gym, aturan check-in, ${online ? 'akun staf, ' : ''}paket, dan cadangan data.</p></div></div>
     <div style="display:grid;gap:18px;max-width:880px">
       <form class="panel" id="f-gym"><div class="panel-head"><h2>Data gym dan aturan check-in</h2></div><div class="panel-body" style="display:grid;gap:14px">
         <div class="grid-2">
           <label class="field">Nama gym<input name="gymName" type="text" required value="${esc(s.gymName)}"></label>
-          <label class="field">Nama petugas<input name="staffName" type="text" required value="${esc(s.staffName)}"><span class="hint">Tercatat di setiap sesi dan audit log. Login per petugas menyusul.</span></label>
+          ${online
+            ? `<label class="field">Petugas aktif<input type="text" value="${esc(`${user?.name ?? s.staffName} (${user?.role === 'owner' ? 'Owner' : 'Staf'})`)}" readonly disabled><span class="hint">Otomatis mengikuti akun yang sedang masuk.</span></label>`
+            : `<label class="field">Nama petugas<input name="staffName" type="text" required value="${esc(s.staffName)}"><span class="hint">Tercatat di setiap sesi dan audit log.</span></label>`}
           <label class="field">Jam buka<input name="openTime" type="time" required value="${s.openTime}"></label>
           <label class="field">Jam tutup<input name="closeTime" type="time" required value="${s.closeTime}"><span class="hint">Sesi yang lupa keluar ditutup otomatis pada jam ini.</span></label>
           <label class="field">Kapasitas maksimal<input name="capacity" type="number" min="1" required value="${s.capacity}"></label>
@@ -918,15 +1234,46 @@ function viewSettings() {
         <div><button class="btn primary" type="submit">Simpan</button></div>
       </div></form>
 
+      ${online ? `
+      <section class="panel"><div class="panel-head"><h2>Akun Owner dan Staf</h2><span class="muted">${(d.users || []).length} akun terdaftar</span></div><div class="panel-body" style="display:grid;gap:14px">
+        <div class="table-wrap" id="staff-list">
+          <table><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th></th></tr></thead><tbody>
+            ${(d.users || []).map((u) => `<tr>
+              <td><b>${esc(u.name)}</b>${u.id === user?.id ? ' <span class="muted">(Anda)</span>' : ''}</td>
+              <td>${esc(u.email)}</td>
+              <td>${u.role === 'owner' ? 'Owner' : 'Staf'}</td>
+              <td>${u.active ? '<span class="chip ok">Aktif</span>' : '<span class="chip bad">Nonaktif</span>'}</td>
+              <td class="r">${u.id === user?.id ? '' : `<button class="btn small ${u.active ? 'danger' : ''}" type="button" data-toggle-user="${esc(u.id)}">${u.active ? 'Nonaktifkan' : 'Aktifkan'}</button>`}</td>
+            </tr>`).join('')}
+          </tbody></table>
+        </div>
+        <form id="f-staff" style="display:grid;gap:12px;border-top:1px solid var(--line);padding-top:14px">
+          <h3>Tambah akun kasir / staf baru</h3>
+          <div class="grid-2">
+            <label class="field">Nama lengkap<input name="name" type="text" required placeholder="Nama kasir/staf"></label>
+            <label class="field">Email login<input name="email" type="email" required placeholder="staf@gym.com" autocomplete="off"></label>
+            <label class="field">Password<input name="password" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
+            <label class="field">Peran<select name="role"><option value="staff">Staf / Kasir</option><option value="owner">Owner</option></select></label>
+          </div>
+          <div><button class="btn primary" type="submit">Tambah akun</button></div>
+        </form>
+      </div></section>` : ''}
+
       <form class="panel" id="f-plans"><div class="panel-head"><h2>Paket keanggotaan</h2><button class="btn small" id="add-plan" type="button">Tambah paket</button></div><div class="panel-body" style="display:grid;gap:12px">
         <p class="muted">Isi harga sesuai gym Anda. Harga yang kosong tidak ditampilkan.</p>
         <div id="plans" style="display:grid;gap:8px"></div>
         <div><button class="btn primary" type="submit">Simpan paket</button></div>
       </div></form>
 
-      <section class="panel"><div class="panel-head"><h2>Penyimpanan dan integrasi</h2></div><div class="panel-body" style="display:grid;gap:12px">
-        <div class="notice warn"><b>Penyimpanan online belum aktif.</b> Pada versi demo, data disimpan di browser perangkat ini saja. Update aplikasi lewat GitHub tidak menghapus data ini, tetapi data tidak ikut ke perangkat lain. Database online (agar data aman dan sama di semua HP) adalah tahap berikutnya.</div>
-        <div class="notice"><b>Google Sheets otomatis: belum aktif.</b> Membutuhkan database online dan akun Google. Excel sudah bisa diunduh dari halaman Laporan.</div>
+      <section class="panel"><div class="panel-head"><h2>Penyimpanan dan sinkronisasi</h2></div><div class="panel-body" style="display:grid;gap:12px">
+        ${online ? `
+          <div class="notice ok"><b>Database online aktif (MySQL).</b> Semua data member, absensi, dan laporan tersimpan aman di server dan sinkron otomatis ke semua perangkat. Update web lewat <code>deploy.bat</code> tidak menghapus data database.</div>
+          <p class="muted" id="sync-detail">${renderSyncDetail()}</p>
+          <div class="row"><button class="btn" id="sync-now-btn" type="button">Sinkronkan sekarang</button></div>
+          ${legacy ? `<div class="notice warn">Ditemukan data lama tersimpan di browser perangkat ini (<b>${legacy.members.length} member</b>, <b>${legacy.sessions.length} sesi</b>). <button class="btn small" id="migrate-local" type="button" style="margin-left:8px">Impor ke database online</button></div>` : ''}
+        ` : `
+          <div class="notice warn"><b>Penyimpanan online belum aktif.</b> Pada mode demo, data disimpan di browser perangkat ini saja.</div>
+        `}
       </div></section>
 
       <section class="panel"><div class="panel-head"><h2>Cadangan dan data</h2></div><div class="panel-body" style="display:grid;gap:14px">
@@ -938,25 +1285,104 @@ function viewSettings() {
           <button class="btn" id="unseed" type="button" ${demo ? '' : 'disabled'}>Hapus data demo</button>
           <span class="muted">Data demo diberi label DEMO dan hanya untuk mencoba. Hapus sebelum dipakai resmi.</span>
         </div>
+        ${online ? '' : `
         <hr style="border:0;border-top:1px solid var(--line);width:100%">
-        <div><button class="btn danger" id="wipe" type="button">Hapus semua data</button></div>
+        <div><button class="btn danger" id="wipe" type="button">Hapus semua data</button></div>`}
       </div></section>
     </div>`;
 
-  $('#f-gym').addEventListener('submit', (e) => {
+  onSyncView = () => { const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail(); };
+
+  $('#f-gym').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    Object.assign(d.settings, {
+    const form = e.currentTarget;
+    const btn = $('[type=submit]', form);
+    const fd = new FormData(form);
+    const next = {
       gymName: String(fd.get('gymName')).trim() || s.gymName,
-      staffName: String(fd.get('staffName')).trim() || s.staffName,
-      openTime: String(fd.get('openTime')), closeTime: String(fd.get('closeTime')),
-      capacity: Number(fd.get('capacity')), debounceSec: Number(fd.get('debounceSec')), forgetHours: Number(fd.get('forgetHours')),
-    });
-    if (d.settings.closeTime <= d.settings.openTime) { toast('Jam tutup harus setelah jam buka.'); return; }
-    save();
-    renderNav('settings');
-    toast('Pengaturan disimpan.');
+      openTime: String(fd.get('openTime')),
+      closeTime: String(fd.get('closeTime')),
+      capacity: Number(fd.get('capacity')),
+      debounceSec: Number(fd.get('debounceSec')),
+      forgetHours: Number(fd.get('forgetHours')),
+    };
+    if (next.closeTime <= next.openTime) { toast('Jam tutup harus setelah jam buka.'); return; }
+    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    try {
+      if (online) {
+        await saveSettingsRemote(next);
+      } else {
+        Object.assign(d.settings, next, { staffName: String(fd.get('staffName')).trim() || s.staffName });
+        save();
+      }
+      renderNav('settings');
+      toast('Pengaturan disimpan.');
+    } catch (err) {
+      toast(`Gagal menyimpan: ${err.message}`, 5000);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Simpan';
+    }
   });
+
+  if (online) {
+    $('#staff-list').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-toggle-user]');
+      if (!b) return;
+      b.disabled = true;
+      try {
+        await toggleStaffRemote(b.dataset.toggleUser);
+        toast('Status akun diperbarui.');
+        route();
+      } catch (err) {
+        toast(`Gagal mengubah status: ${err.message}`, 5000);
+        b.disabled = false;
+      }
+    });
+    $('#f-staff').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = e.currentTarget;
+      const btn = $('[type=submit]', form);
+      const fd = new FormData(form);
+      btn.disabled = true; btn.textContent = 'Menyimpan...';
+      try {
+        await createStaffRemote({
+          name: String(fd.get('name') || '').trim(),
+          email: String(fd.get('email') || '').trim(),
+          password: String(fd.get('password') || ''),
+          role: String(fd.get('role') || 'staff'),
+        });
+        toast('Akun baru ditambahkan.');
+        route();
+      } catch (err) {
+        toast(`Gagal menambah akun: ${err.message}`, 5000);
+        btn.disabled = false; btn.textContent = 'Tambah akun';
+      }
+    });
+    $('#sync-now-btn')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = 'Menyinkronkan...';
+      await syncNow();
+      btn.disabled = false; btn.textContent = 'Sinkronkan sekarang';
+      const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail();
+      toast('Sinkronisasi selesai.');
+    });
+    $('#migrate-local')?.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: 'Impor data browser ke database online?',
+        body: `Data di database online saat ini akan diganti dengan ${legacy.members.length} member dan ${legacy.sessions.length} sesi dari browser ini.`,
+        danger: true,
+        confirmLabel: 'Ya, impor sekarang',
+      });
+      if (!ok) return;
+      try {
+        await importBackupRemote(legacy);
+        toast('Data browser berhasil dipindahkan ke database online.');
+        route();
+      } catch (err) {
+        toast(`Gagal mengimpor: ${err.message}`, 5000);
+      }
+    });
+  }
 
   const plansEl = $('#plans');
   const drawPlans = (rows) => {
@@ -980,19 +1406,31 @@ function viewSettings() {
     if (!b) return;
     planRows = readRows();
     const p = planRows[Number(b.dataset.del)];
-    if (d.members.some((m) => m.planId === p.id)) { toast('Paket ini dipakai member, tidak bisa dihapus.'); return; }
+    if (getDb().members.some((m) => m.planId === p.id)) { toast('Paket ini dipakai member, tidak bisa dihapus.'); return; }
     planRows.splice(Number(b.dataset.del), 1);
     drawPlans(planRows);
   });
-  $('#f-plans').addEventListener('submit', (e) => {
+  $('#f-plans').addEventListener('submit', async (e) => {
     e.preventDefault();
     const rows = readRows();
     if (!rows.length) { toast('Minimal satu paket.'); return; }
     if (rows.some((r) => !r.name || !(r.days >= 1))) { toast('Nama paket dan durasi (minimal 1 hari) wajib diisi.'); return; }
-    d.plans = rows;
-    planRows = rows.map((r) => ({ ...r }));
-    save();
-    toast('Paket disimpan.');
+    const btn = $('[type=submit]', e.currentTarget);
+    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    try {
+      if (online) {
+        await savePlansRemote(rows);
+      } else {
+        d.plans = rows;
+        save();
+      }
+      planRows = rows.map((r) => ({ ...r }));
+      toast('Paket disimpan.');
+    } catch (err) {
+      toast(`Gagal menyimpan paket: ${err.message}`, 5000);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Simpan paket';
+    }
   });
 
   $('#backup').addEventListener('click', () => {
@@ -1011,26 +1449,79 @@ function viewSettings() {
       if (!Array.isArray(parsed.members) || !Array.isArray(parsed.sessions)) throw new Error('Format cadangan tidak dikenali.');
       const ok = await confirmDialog({ title: 'Pulihkan dari cadangan?', body: `Semua data saat ini akan diganti dengan isi file (${parsed.members.length} member, ${parsed.sessions.length} sesi).`, danger: true, confirmLabel: 'Ya, ganti data' });
       if (!ok) return;
-      replaceAll(parsed);
+      if (online) await importBackupRemote(parsed);
+      else replaceAll(parsed);
       toast('Data dipulihkan.');
       route();
     } catch (err) { toast(`Gagal memulihkan: ${err.message}`, 5000); }
     e.target.value = '';
   });
-  $('#seed').addEventListener('click', () => { const n = seedDemo(); toast(`${n} member demo dan riwayat 5 minggu ditambahkan.`); route(); });
-  $('#unseed').addEventListener('click', async () => {
-    if (await confirmDialog({ title: 'Hapus data demo?', body: 'Hanya data berlabel DEMO yang dihapus. Data asli tidak tersentuh.', confirmLabel: 'Hapus data demo' })) { removeDemo(); toast('Data demo dihapus.'); route(); }
+  $('#seed').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (online) {
+        const cur = getDb();
+        const payload = buildDemoData(cur.settings, new Date());
+        const validPlans = new Set(cur.plans.map((p) => p.id));
+        const fallbackPlan = cur.plans[0]?.id ?? null;
+        payload.members.forEach((m) => { if (m.planId && !validPlans.has(m.planId)) m.planId = fallbackPlan; });
+        await seedDemoRemote(payload);
+        toast(`${payload.members.length} member demo dan riwayat 5 minggu ditambahkan ke database online.`);
+      } else {
+        const n = seedDemo();
+        toast(`${n} member demo dan riwayat 5 minggu ditambahkan.`);
+      }
+      route();
+    } catch (err) {
+      toast(`Gagal mengisi data demo: ${err.message}`, 5000);
+      btn.disabled = false;
+    }
   });
-  $('#wipe').addEventListener('click', async () => {
-    if (await confirmDialog({ title: 'Hapus SEMUA data?', body: 'Member, riwayat keluar-masuk, dan pengaturan akan dihapus permanen dari browser ini. Unduh cadangan lebih dulu bila perlu.', danger: true, confirmLabel: 'Ya, hapus semua' })) { resetAll(); toast('Semua data dihapus.'); renderNav('settings'); route(); }
+  $('#unseed').addEventListener('click', async () => {
+    if (await confirmDialog({ title: 'Hapus data demo?', body: 'Hanya data berlabel DEMO yang dihapus. Data asli tidak tersentuh.', confirmLabel: 'Hapus data demo' })) {
+      try {
+        if (online) await clearDemoRemote();
+        else removeDemo();
+        toast('Data demo dihapus.');
+        route();
+      } catch (err) {
+        toast(`Gagal menghapus data demo: ${err.message}`, 5000);
+      }
+    }
+  });
+  $('#wipe')?.addEventListener('click', async () => {
+    if (await confirmDialog({ title: 'Hapus SEMUA data?', body: 'Member, riwayat keluar-masuk, dan pengaturan akan dihapus permanen dari browser ini. Unduh cadangan lebih dulu bila perlu.', danger: true, confirmLabel: 'Ya, hapus semua' })) {
+      resetAll();
+      toast('Semua data dihapus.');
+      renderNav('settings');
+      route();
+    }
   });
 }
 
 /* ============================== Mulai ============================== */
 
-load();
-autoCloseStale();
-setupShell();
-window.addEventListener('hashchange', route);
-setInterval(() => { if (autoCloseStale()) refreshNavCount(); }, 30000);
-route();
+async function main() {
+  setupShell();
+  view.innerHTML = `<div class="panel"><div class="empty"><strong>Memuat sistem absensi...</strong></div></div>`;
+  await initStorage();
+  if (!STORAGE_MODE.online) autoCloseStale();
+  onChange(() => {
+    if (STORAGE_MODE.online && !STORAGE_MODE.user) {
+      route();
+      return;
+    }
+    updateChrome();
+    if (onSyncView && !$('#dlg')?.open) {
+      try { onSyncView(); } catch { /* abaikan */ }
+    }
+  });
+  window.addEventListener('hashchange', route);
+  setInterval(() => {
+    if (!STORAGE_MODE.online && autoCloseStale()) refreshNavCount();
+  }, 30000);
+  await route();
+}
+
+main();

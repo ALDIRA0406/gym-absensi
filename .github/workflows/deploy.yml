@@ -1,4 +1,4 @@
-name: Deploy ke GitHub Pages
+name: Uji & Deploy ke InfinityFree
 
 on:
   push:
@@ -7,11 +7,9 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: deploy-infinityfree
   cancel-in-progress: false
 
 jobs:
@@ -20,34 +18,103 @@ jobs:
     steps:
       - name: Ambil kode
         uses: actions/checkout@v4
+
       - name: Siapkan Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Jalankan uji logika & Excel
-        run: node tests/logic.test.mjs
+
+      - name: Cek sintaks JavaScript & uji logika + Excel
+        run: |
+          for f in serve.mjs js/*.js tests/*.mjs; do node --check "$f"; done
+          node tests/logic.test.mjs
+
+      - name: Siapkan PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo, pdo_sqlite, pdo_mysql
+          coverage: none
+
+      - name: Cek sintaks PHP & uji backend API
+        run: |
+          for f in api/*.php tests/*.php; do php -l "$f"; done
+          php tests/api.test.php
 
   deploy:
     needs: test
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Ambil kode
         uses: actions/checkout@v4
-      - name: Siapkan file statis web
-        run: |
-          mkdir -p _site
-          cp index.html _site/
-          cp -r css js vendor _site/
-          touch _site/.nojekyll
-      - name: Konfigurasi Pages
-        uses: actions/configure-pages@v5
-      - name: Unggah artefak Pages
-        uses: actions/upload-pages-artifact@v3
+
+      - name: Siapkan PHP untuk menulis config.php dengan aman
+        uses: shivammathur/setup-php@v2
         with:
-          path: _site
-      - name: Deploy ke GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          php-version: '8.4'
+          coverage: none
+
+      - name: Siapkan paket file produksi (_stage)
+        id: prep
+        env:
+          FTP_OK: ${{ secrets.FTP_SERVER }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+        run: |
+          mkdir -p _stage/api
+          cp index.html .htaccess _stage/
+          cp -r css js vendor _stage/
+          cp -a api/. _stage/api/
+          rm -f _stage/api/config.example.php _stage/api/config.php
+
+          if [ -n "$DB_HOST" ] && [ -n "$DB_NAME" ]; then
+            php -r '
+              $cfg = [
+                "driver" => "mysql",
+                "host" => getenv("DB_HOST"),
+                "port" => 3306,
+                "dbname" => getenv("DB_NAME"),
+                "user" => getenv("DB_USER") ?: "",
+                "pass" => getenv("DB_PASS") ?: "",
+                "charset" => "utf8mb4",
+                "secret" => getenv("SESSION_SECRET") ?: "",
+              ];
+              $code = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($cfg, true) . ";\n";
+              file_put_contents("_stage/api/config.php", $code);
+            '
+            echo "db_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Secret DB_HOST/DB_NAME belum diisi. File web diunggah tanpa menimpa api/config.php."
+            echo "db_ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo 'exclude<<EOF'
+            echo '**/.git*'
+            echo '**/.git*/**'
+            echo 'api/data/**'
+            if [ -z "$DB_HOST" ] || [ -z "$DB_NAME" ]; then
+              echo 'api/config.php'
+            fi
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+          if [ -n "$FTP_OK" ]; then
+            echo "has_ftp=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_ftp=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Unggah ke InfinityFree (vanogym.infinityfreeapp.com)
+        if: steps.prep.outputs.has_ftp == 'true'
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          local-dir: _stage/
+          server-dir: /vanogym.infinityfreeapp.com/htdocs/
+          exclude: ${{ steps.prep.outputs.exclude }}

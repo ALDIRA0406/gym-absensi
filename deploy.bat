@@ -4,7 +4,7 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ==================================================
-echo   Deploy Otomatis Web Absensi Gym ke GitHub Pages
+echo   Deploy Otomatis Web Absensi Gym (InfinityFree)
 echo ==================================================
 echo.
 
@@ -87,7 +87,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [4/4] Mengirim ke GitHub ^(otomatis memicu deploy GitHub Pages^)...
+echo [4/4] Mengirim ke GitHub ^(otomatis diuji lalu di-deploy ke vanogym.infinityfreeapp.com^)...
 git push -u origin main
 if errorlevel 1 (
   echo.
@@ -107,7 +107,6 @@ set "GH_USER="
 for /f "delims=" %%U in ('gh api user --jq ".login" 2^>nul') do set "GH_USER=%%U"
 set "REPO_NAME=gym-absensi"
 echo Akun GitHub aktif: !GH_USER!
-echo Catatan: GitHub Pages gratis memakai repositori PUBLIC.
 set /p "REPO_INPUT=Nama repositori GitHub [Enter = gym-absensi]: "
 if defined REPO_INPUT set "REPO_NAME=!REPO_INPUT!"
 
@@ -119,21 +118,15 @@ if errorlevel 1 (
 )
 
 echo Membuat repositori !GH_USER!/!REPO_NAME! dan mengirim kode...
-gh repo create "!REPO_NAME!" --public --source=. --remote=origin --push
+gh repo create "!REPO_NAME!" --private --source=. --remote=origin --push
 if errorlevel 1 goto :fail
-
-echo Mengaktifkan GitHub Pages otomatis...
-gh api "repos/!GH_USER!/!REPO_NAME!/pages" -X POST -f build_type=workflow >nul 2>nul
-if errorlevel 1 (
-  gh api "repos/!GH_USER!/!REPO_NAME!/pages" -X PUT -f build_type=workflow >nul 2>nul
-)
 goto :done
 
 :manual_remote
 echo.
 echo Remote GitHub ^(origin^) belum diatur dan GitHub CLI belum login.
 echo Langkah sekali saja:
-echo   1. Buat repositori kosong di https://github.com/new ^(pilih Public^)
+echo   1. Buat repositori kosong di https://github.com/new
 echo   2. Jalankan perintah berikut di folder ini:
 echo      git remote add origin https://github.com/USERNAME/NAMA-REPO.git
 echo   3. Jalankan ulang deploy.bat ini.
@@ -148,17 +141,16 @@ where gh >nul 2>nul
 if not errorlevel 1 (
   for /f "delims=" %%P in ('gh repo view --json nameWithOwner --jq ".nameWithOwner" 2^>nul') do set "FULL_REPO=%%P"
   if defined FULL_REPO (
-    for /f "delims=" %%L in ('gh api "repos/!FULL_REPO!/pages" --jq ".html_url" 2^>nul') do set "PAGES_URL=%%L"
-    echo Repositori : https://github.com/!FULL_REPO!
+    echo Repositori  : https://github.com/!FULL_REPO!
     echo Status build: https://github.com/!FULL_REPO!/actions
-    if defined PAGES_URL echo Alamat web : !PAGES_URL!
+    echo Alamat web  : https://vanogym.infinityfreeapp.com/
   )
 )
 echo.
 echo Info penting:
-echo - GitHub Actions sedang menguji dan mempublikasikan web ^(biasanya 1 menit^).
-echo - Buka alamat https:// di HP agar kamera QR bisa digunakan.
-echo - Pembaruan kode TIDAK menghapus data yang sudah tersimpan sebelumnya.
+echo - GitHub Actions sedang menguji ^(Node + PHP^) dan mengunggah web ke InfinityFree.
+echo - Buka https://vanogym.infinityfreeapp.com/ di HP agar kamera QR bisa digunakan.
+echo - Pembaruan kode TIDAK menghapus atau mengubah database MySQL yang sudah ada.
 echo.
 pause
 exit /b 0

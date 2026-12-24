@@ -1,20 +1,36 @@
-// Penyimpanan data. Mode DEMO: localStorage di browser ini.
-// Semua fungsi akses data dikumpulkan di sini supaya nanti bisa diganti ke database online
-// (Firebase/Supabase) tanpa mengubah tampilan dan logika absensi.
+// Penyimpanan data & sinkronisasi otomatis.
+// - Saat terhubung ke backend PHP+MySQL (mode online resmi): membaca/menulis langsung ke server,
+//   sinkron otomatis tiap 4 detik antar semua perangkat, plus antrean offline bila internet putus.
+// - Saat dijalankan tanpa backend (node serve.mjs / unit test): berjalan di mode lokal (localStorage).
 
 import { uid, randomToken } from './util.js';
 
 const KEY = 'gymabsensi.v1';
+const CACHE_KEY = 'gymabsensi.cache';
+const QUEUE_KEY = 'gymabsensi.offlineQueue';
+const THEME_KEY = 'gymabsensi.theme';
 
 export const STORAGE_MODE = {
   id: 'local',
-  label: 'Mode demo: data tersimpan di browser ini saja',
+  label: 'Mode lokal: data tersimpan di browser ini saja',
   online: false,
+  dbConfigured: false,
+  dbReady: false,
+  hasOwner: false,
+  user: null,
+  rev: 0,
+  lastSyncAt: null,
+  syncError: null,
+  queueCount: 0,
 };
 
 const memoryFallback = (() => {
-  let v = null;
-  return { getItem: () => v, setItem: (_k, x) => (v = x), removeItem: () => (v = null) };
+  const map = new Map();
+  return {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, x) => map.set(k, String(x)),
+    removeItem: (k) => map.delete(k),
+  };
 })();
 const ls = () => {
   try {
@@ -33,35 +49,52 @@ export const DEFAULT_PLANS = [
   { id: 'p-tahunan', name: 'Tahunan', days: 365, price: null },
 ];
 
+export const loadTheme = () => {
+  try {
+    const t = ls().getItem(THEME_KEY);
+    if (t === 'dark' || t === 'light') return t;
+    const old = JSON.parse(ls().getItem(KEY) || '{}');
+    if (old?.settings?.theme === 'dark') return 'dark';
+  } catch { /* abaikan */ }
+  return 'light';
+};
+
+export const saveTheme = (theme) => {
+  try { ls().setItem(THEME_KEY, theme === 'dark' ? 'dark' : 'light'); } catch { /* abaikan */ }
+  if (db) db.settings.theme = theme === 'dark' ? 'dark' : 'light';
+};
+
 export const defaultDb = () => ({
   version: 1,
   settings: {
-    gymName: 'Nama Gym Anda',
+    gymName: 'Vano Gym',
     openTime: '06:00',
     closeTime: '22:00',
     capacity: 50,
     debounceSec: 60,
     forgetHours: 4,
     staffName: 'Petugas',
-    theme: 'light',
+    theme: loadTheme(),
   },
   plans: DEFAULT_PLANS.map((p) => ({ ...p })),
   members: [],
-  sessions: [], // { id, memberId, in, out, outType: 'scan'|'auto'|'manual', door, staff, note, demo }
-  denied: [], // { id, memberId, raw, at, reason, door, demo }
-  audit: [], // { id, at, staff, action, detail }
+  sessions: [],
+  denied: [],
+  audit: [],
+  users: [],
   seq: 0,
 });
 
 let db = null;
 const listeners = new Set();
+const notify = () => listeners.forEach((fn) => fn());
 
 export function load() {
   try {
     const raw = ls().getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      db = { ...defaultDb(), ...parsed, settings: { ...defaultDb().settings, ...(parsed.settings || {}) } };
+      db = { ...defaultDb(), ...parsed, settings: { ...defaultDb().settings, ...(parsed.settings || {}), theme: loadTheme() } };
       return db;
     }
   } catch (e) {
@@ -74,13 +107,14 @@ export function load() {
 export const getDb = () => db ?? load();
 
 export function save() {
+  if (STORAGE_MODE.online) return; // Pada mode online, penulisan dilakukan lewat API server.
   try {
     ls().setItem(KEY, JSON.stringify(db));
   } catch (e) {
     console.error('Gagal menyimpan:', e);
     throw new Error('Penyimpanan penuh atau diblokir browser. Unduh cadangan data lalu kosongkan data lama.');
   }
-  listeners.forEach((fn) => fn());
+  notify();
 }
 
 export const onChange = (fn) => {
@@ -114,9 +148,9 @@ export function newMember(fields) {
     phone: '',
     gender: '',
     planId: null,
-    start: null, // 'YYYY-MM-DD'
+    start: null,
     end: null,
-    status: 'active', // active | frozen | blacklist | inactive
+    status: 'active',
     note: '',
     photo: null,
     createdAt: new Date().toISOString(),
@@ -141,4 +175,301 @@ export function removeDemo() {
   d.sessions = d.sessions.filter((s) => !s.demo && !demoIds.has(s.memberId));
   d.denied = d.denied.filter((s) => !s.demo && !demoIds.has(s.memberId));
   save();
+}
+
+/* ==================== Sinkronisasi Online (PHP + MySQL) ==================== */
+
+function readQueue() {
+  try {
+    const arr = JSON.parse(ls().getItem(QUEUE_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeQueue(arr) {
+  try { ls().setItem(QUEUE_KEY, JSON.stringify(arr)); } catch { /* abaikan */ }
+  STORAGE_MODE.queueCount = arr.length;
+}
+
+function hydrateSnapshot(snap, user = null) {
+  if (!snap) return;
+  if (user) STORAGE_MODE.user = user;
+  const activeUser = STORAGE_MODE.user;
+  db = {
+    ...defaultDb(),
+    ...snap,
+    settings: {
+      ...defaultDb().settings,
+      ...(snap.settings || {}),
+      staffName: activeUser?.name || snap.settings?.staffName || 'Petugas',
+      theme: loadTheme(),
+    },
+  };
+  STORAGE_MODE.rev = Number(snap.rev || 0);
+  STORAGE_MODE.lastSyncAt = new Date();
+  STORAGE_MODE.syncError = null;
+  try { ls().setItem(CACHE_KEY, JSON.stringify(db)); } catch { /* abaikan */ }
+  notify();
+}
+
+async function apiFetch(route, { method = 'GET', body = null, query = null } = {}) {
+  const url = new URL('api/index.php', location.href);
+  url.searchParams.set('route', route);
+  if (query) Object.entries(query).forEach(([k, v]) => url.searchParams.set(k, String(v)));
+  const opts = {
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: { 'X-Requested-With': 'fetch' },
+  };
+  if (body !== null) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url.toString(), opts);
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    const err = new Error('Server mengembalikan respons non-JSON.');
+    err.nonJson = true;
+    err.status = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    if (res.status === 401 && STORAGE_MODE.user) {
+      STORAGE_MODE.user = null;
+      stopSyncLoop();
+      notify();
+    }
+    throw err;
+  }
+  return data;
+}
+
+let syncTimer = null;
+let syncing = false;
+let syncHooksBound = false;
+
+export async function flushOfflineQueue() {
+  if (!STORAGE_MODE.online || !STORAGE_MODE.user) return 0;
+  const q = readQueue();
+  if (!q.length) return 0;
+  let sent = 0;
+  const rest = [...q];
+  while (rest.length) {
+    const item = rest[0];
+    try {
+      const res = await apiFetch('scan', { method: 'POST', body: { raw: item.raw, door: item.door, allowName: !!item.allowName } });
+      rest.shift();
+      writeQueue(rest);
+      sent++;
+      if (res.data) hydrateSnapshot(res.data);
+    } catch (err) {
+      if (err.status >= 400 && err.status < 500) {
+        // Error validasi server -> buang item rusak agar tidak menyumbat antrean.
+        rest.shift();
+        writeQueue(rest);
+      } else {
+        throw err;
+      }
+    }
+  }
+  return sent;
+}
+
+export async function syncNow() {
+  if (!STORAGE_MODE.online || !STORAGE_MODE.user || syncing) return;
+  syncing = true;
+  try {
+    await flushOfflineQueue();
+    const res = await apiFetch('sync', { query: { rev: STORAGE_MODE.rev } });
+    if (!res.unchanged && res.data) {
+      hydrateSnapshot(res.data, res.user);
+    } else {
+      STORAGE_MODE.lastSyncAt = new Date();
+      STORAGE_MODE.syncError = null;
+      notify();
+    }
+  } catch (err) {
+    if (err.status !== 401) {
+      STORAGE_MODE.syncError = err.message || 'Gagal sinkron';
+      notify();
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+export function startSyncLoop() {
+  stopSyncLoop();
+  syncTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') syncNow();
+  }, 4000);
+  if (!syncHooksBound && typeof window !== 'undefined') {
+    syncHooksBound = true;
+    window.addEventListener('online', () => syncNow());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncNow();
+    });
+  }
+}
+
+export function stopSyncLoop() {
+  if (syncTimer) {
+    clearInterval(syncTimer);
+    syncTimer = null;
+  }
+}
+
+export async function initStorage() {
+  STORAGE_MODE.queueCount = readQueue().length;
+  if (typeof fetch !== 'function' || location.protocol === 'file:') {
+    load();
+    return STORAGE_MODE;
+  }
+  try {
+    const st = await apiFetch('auth_status');
+    if (typeof st.dbConfigured === 'boolean') {
+      STORAGE_MODE.id = 'mysql';
+      STORAGE_MODE.online = true;
+      STORAGE_MODE.label = 'Online · Tersimpan di MySQL & sinkron otomatis';
+      STORAGE_MODE.dbConfigured = st.dbConfigured;
+      STORAGE_MODE.dbReady = st.dbReady;
+      STORAGE_MODE.hasOwner = !!st.hasOwner;
+      STORAGE_MODE.user = st.user ?? null;
+      if (STORAGE_MODE.user) {
+        try {
+          const cached = ls().getItem(CACHE_KEY);
+          if (cached) db = JSON.parse(cached);
+        } catch { /* abaikan */ }
+        const full = await apiFetch('state');
+        hydrateSnapshot(full.data, full.user);
+        startSyncLoop();
+        flushOfflineQueue().catch(() => {});
+      }
+      return STORAGE_MODE;
+    }
+  } catch {
+    // Tidak ada backend PHP -> mode lokal (demo/test)
+  }
+  STORAGE_MODE.online = false;
+  load();
+  return STORAGE_MODE;
+}
+
+export async function setupOwner({ name, email, password, gymName }) {
+  const res = await apiFetch('setup_owner', { method: 'POST', body: { name, email, password, gymName } });
+  STORAGE_MODE.hasOwner = true;
+  STORAGE_MODE.user = res.user;
+  const full = await apiFetch('state');
+  hydrateSnapshot(full.data, full.user);
+  startSyncLoop();
+  return res.user;
+}
+
+export async function login({ email, password }) {
+  const res = await apiFetch('login', { method: 'POST', body: { email, password } });
+  STORAGE_MODE.user = res.user;
+  const full = await apiFetch('state');
+  hydrateSnapshot(full.data, full.user);
+  startSyncLoop();
+  flushOfflineQueue().catch(() => {});
+  return res.user;
+}
+
+export async function logout() {
+  stopSyncLoop();
+  try { await apiFetch('logout', { method: 'POST', body: {} }); } catch { /* abaikan */ }
+  STORAGE_MODE.user = null;
+  STORAGE_MODE.rev = 0;
+  db = defaultDb();
+  notify();
+}
+
+export async function scanRemote(raw, { door = 'Kamera HP', allowName = false } = {}) {
+  try {
+    const res = await apiFetch('scan', { method: 'POST', body: { raw, door, allowName } });
+    if (res.data) hydrateSnapshot(res.data);
+    const r = res.result;
+    if (r.memberId) r.member = findMemberById(r.memberId) ?? null;
+    if (r.type === 'in' || r.type === 'out') r.session = { in: r.inAt, out: r.outAt ?? null };
+    if (r.lastTime) r.lastTime = new Date(r.lastTime);
+    return r;
+  } catch (err) {
+    if (!err.status) {
+      const q = readQueue();
+      q.push({ raw, door, allowName, at: new Date().toISOString() });
+      writeQueue(q);
+      STORAGE_MODE.syncError = 'Offline';
+      notify();
+      return { type: 'queued', raw, door, queueCount: q.length };
+    }
+    throw err;
+  }
+}
+
+export async function manualCheckoutRemote(sessionId, reason) {
+  const res = await apiFetch('manual_checkout', { method: 'POST', body: { sessionId, reason } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function saveMemberRemote(fields, existingId = '') {
+  const res = await apiFetch('member_save', { method: 'POST', body: { ...fields, id: existingId } });
+  if (res.data) hydrateSnapshot(res.data);
+  return findMemberById(res.memberId);
+}
+
+export async function extendMemberRemote(memberId, planId) {
+  const res = await apiFetch('member_extend', { method: 'POST', body: { memberId, planId } });
+  if (res.data) hydrateSnapshot(res.data);
+  return res.end;
+}
+
+export async function saveSettingsRemote(fields) {
+  const res = await apiFetch('settings_save', { method: 'POST', body: fields });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function savePlansRemote(plans) {
+  const res = await apiFetch('plans_save', { method: 'POST', body: { plans } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function createStaffRemote(fields) {
+  const res = await apiFetch('staff_create', { method: 'POST', body: fields });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function toggleStaffRemote(userId) {
+  const res = await apiFetch('staff_toggle', { method: 'POST', body: { userId } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function seedDemoRemote(payload) {
+  const res = await apiFetch('demo_seed', { method: 'POST', body: payload });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function clearDemoRemote() {
+  const res = await apiFetch('demo_clear', { method: 'POST', body: {} });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function importBackupRemote(snapshot) {
+  const res = await apiFetch('import_json', { method: 'POST', body: { snapshot } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export function getLocalLegacySnapshot() {
+  try {
+    const raw = ls().getItem(KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (Array.isArray(p?.members) && p.members.length > 0) return p;
+  } catch { /* abaikan */ }
+  return null;
 }

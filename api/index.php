@@ -1,0 +1,485 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/logic.php';
+require_once __DIR__ . '/auth.php';
+
+function read_json_body(?string $rawOverride = null): array {
+  $raw = $rawOverride ?? file_get_contents('php://input');
+  if (!is_string($raw) || trim($raw) === '') return [];
+  $data = json_decode($raw, true);
+  if (!is_array($data)) throw new HttpException(400, 'Format JSON tidak valid.');
+  return $data;
+}
+
+function assert_csrf(): void {
+  if (PHP_SAPI === 'cli') return;
+  if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'fetch') {
+    throw new HttpException(403, 'Header keamanan tidak valid.');
+  }
+  $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+  $host = $_SERVER['HTTP_HOST'] ?? '';
+  if ($origin !== '' && $host !== '') {
+    $oh = parse_url($origin, PHP_URL_HOST);
+    $hh = explode(':', $host)[0];
+    if ($oh && strcasecmp($oh, $hh) !== 0) {
+      throw new HttpException(403, 'Origin tidak diizinkan.');
+    }
+  }
+}
+
+function handle_api_request(string $method, string $route, ?string $rawBody = null): array {
+  if ($route === 'health') {
+    $cfg = load_config();
+    if (!$cfg) return ['ok' => true, 'dbConfigured' => false, 'dbReady' => false];
+    try {
+      get_pdo();
+      return ['ok' => true, 'dbConfigured' => true, 'dbReady' => true, 'serverTime' => now_iso()];
+    } catch (Throwable $e) {
+      return ['ok' => false, 'dbConfigured' => true, 'dbReady' => false];
+    }
+  }
+
+  $cfg = load_config();
+  if ($route === 'auth_status') {
+    if (!$cfg) return ['dbConfigured' => false, 'dbReady' => false, 'hasOwner' => false, 'user' => null];
+    try {
+      $pdo = get_pdo();
+      $hasOwner = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE role = 'owner'")->fetchColumn() > 0;
+      $user = current_user($pdo);
+      return ['dbConfigured' => true, 'dbReady' => true, 'hasOwner' => $hasOwner, 'user' => $user, 'serverTime' => now_iso()];
+    } catch (Throwable $e) {
+      return ['dbConfigured' => true, 'dbReady' => false, 'hasOwner' => false, 'user' => null];
+    }
+  }
+
+  if (!$cfg) throw new HttpException(503, 'Database belum dikonfigurasi di server.');
+  $pdo = get_pdo();
+
+  if ($method === 'POST') assert_csrf();
+  $body = $method === 'POST' ? read_json_body($rawBody) : [];
+
+  if ($route === 'setup_owner' && $method === 'POST') {
+    $name = trim((string)($body['name'] ?? ''));
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    $pass = (string)($body['password'] ?? '');
+    $gymName = trim((string)($body['gymName'] ?? ''));
+    if ($name === '' || strlen($name) > 120) throw new HttpException(400, 'Nama owner wajib diisi.');
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) throw new HttpException(400, 'Email tidak valid.');
+    if (strlen($pass) < 6) throw new HttpException(400, 'Password minimal 6 karakter.');
+
+    $pdo->beginTransaction();
+    try {
+      $cnt = (int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
+      if ($cnt > 0) throw new HttpException(403, 'Akun owner sudah terdaftar. Silakan login.');
+      $uid = uuid_v4();
+      $pdo->prepare("INSERT INTO users (id, name, email, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, 'owner', 1, ?)")
+          ->execute([$uid, $name, $email, password_hash($pass, PASSWORD_DEFAULT), now_iso()]);
+      if ($gymName !== '') {
+        $pdo->prepare('UPDATE settings SET gym_name = ?, updated_at = ? WHERE id = 1')->execute([substr($gymName, 0, 120), now_iso()]);
+      }
+      add_audit($pdo, $name, 'Setup owner', "Akun owner dibuat ($email)");
+      bump_rev($pdo);
+      $pdo->commit();
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+    create_user_session($pdo, $uid);
+    return ['user' => ['id' => $uid, 'name' => $name, 'email' => $email, 'role' => 'owner']];
+  }
+
+  if ($route === 'login' && $method === 'POST') {
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    $pass = (string)($body['password'] ?? '');
+    if ($email === '' || $pass === '') throw new HttpException(400, 'Email dan password wajib diisi.');
+    check_login_throttle($pdo, $email);
+    $st = $pdo->prepare('SELECT * FROM users WHERE email = ? LIMIT 1');
+    $st->execute([$email]);
+    $u = $st->fetch();
+    if (!$u || !password_verify($pass, $u['password_hash'])) {
+      record_login_fail($pdo, $email);
+      throw new HttpException(401, 'Email atau password salah.');
+    }
+    if ((int)$u['active'] !== 1) throw new HttpException(403, 'Akun ini dinonaktifkan oleh Owner.');
+    clear_login_fail($pdo, $email);
+    create_user_session($pdo, $u['id']);
+    return ['user' => ['id' => $u['id'], 'name' => $u['name'], 'email' => $u['email'], 'role' => $u['role']]];
+  }
+
+  if ($route === 'logout' && $method === 'POST') {
+    clear_user_session($pdo);
+    return ['ok' => true];
+  }
+
+  // Semua endpoint berikutnya wajib login.
+  $user = require_auth($pdo);
+
+  if ($route === 'state' && $method === 'GET') {
+    auto_close_stale($pdo);
+    return ['user' => $user, 'data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'sync' && $method === 'GET') {
+    auto_close_stale($pdo);
+    $clientRev = (int)($_GET['rev'] ?? 0);
+    $curRev = get_meta_int($pdo, 'rev', 1);
+    if ($clientRev === $curRev) return ['unchanged' => true, 'rev' => $curRev];
+    return ['unchanged' => false, 'user' => $user, 'data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'scan' && $method === 'POST') {
+    $raw = (string)($body['raw'] ?? '');
+    $door = substr(trim((string)($body['door'] ?? 'Kamera HP')), 0, 60) ?: 'Kamera HP';
+    $allowName = (bool)($body['allowName'] ?? false);
+    $pdo->beginTransaction();
+    try {
+      auto_close_stale($pdo);
+      $res = process_scan_server($pdo, $raw, $door, $user['name'], $allowName);
+      $pdo->commit();
+      return ['result' => $res, 'data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'manual_checkout' && $method === 'POST') {
+    $sesId = trim((string)($body['sessionId'] ?? ''));
+    $reason = substr(trim((string)($body['reason'] ?? '')), 0, 200);
+    if ($sesId === '' || $reason === '') throw new HttpException(400, 'Alasan wajib diisi.');
+    $pdo->beginTransaction();
+    try {
+      $st = $pdo->prepare('SELECT s.*, m.code, m.name FROM sessions s LEFT JOIN members m ON m.id = s.member_id WHERE s.id = ? LIMIT 1');
+      $st->execute([$sesId]);
+      $ses = $st->fetch();
+      if (!$ses || $ses['out_at'] !== null) throw new HttpException(400, 'Sesi sudah ditutup atau tidak ditemukan.');
+      $pdo->prepare("UPDATE sessions SET out_at = ?, out_type = 'manual', note = ? WHERE id = ?")
+          ->execute([now_iso(), $reason, $sesId]);
+      add_audit($pdo, $user['name'], 'Keluarkan manual', ($ses['code'] ?? '?') . ' ' . ($ses['name'] ?? '') . ' — ' . $reason);
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'member_save' && $method === 'POST') {
+    $id = trim((string)($body['id'] ?? ''));
+    $name = substr(trim((string)($body['name'] ?? '')), 0, 140);
+    $phone = substr(trim((string)($body['phone'] ?? '')), 0, 40);
+    $gender = substr(trim((string)($body['gender'] ?? '')), 0, 20);
+    $status = (string)($body['status'] ?? 'active');
+    $planId = ($body['planId'] ?? null) ? (string)$body['planId'] : null;
+    $start = ($body['start'] ?? null) ? (string)$body['start'] : null;
+    $end = ($body['end'] ?? null) ? (string)$body['end'] : null;
+    $note = substr(trim((string)($body['note'] ?? '')), 0, 1000);
+    $photo = $body['photo'] ?? null;
+    if ($photo === '') $photo = null;
+
+    if ($name === '') throw new HttpException(400, 'Nama wajib diisi.');
+    if (!in_array($status, ['active', 'frozen', 'inactive', 'blacklist'], true)) throw new HttpException(400, 'Status tidak valid.');
+    if (($start && !$end) || (!$start && $end)) throw new HttpException(400, 'Isi tanggal mulai dan berakhir, atau kosongkan keduanya.');
+    if ($start && (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $start) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $end) || $end < $start)) {
+      throw new HttpException(400, 'Rentang tanggal tidak valid.');
+    }
+    if ($photo !== null && (!is_string($photo) || strlen($photo) > 450000 || ($photo !== '' && !str_starts_with($photo, 'data:image/')))) {
+      throw new HttpException(400, 'Format foto tidak valid atau terlalu besar.');
+    }
+
+    $pdo->beginTransaction();
+    try {
+      if ($id !== '') {
+        $st = $pdo->prepare('SELECT * FROM members WHERE id = ? LIMIT 1');
+        $st->execute([$id]);
+        $ex = $st->fetch();
+        if (!$ex) throw new HttpException(404, 'Member tidak ditemukan.');
+        $finalPhoto = array_key_exists('photo', $body) && $photo !== null ? $photo : $ex['photo'];
+        $pdo->prepare('UPDATE members SET name=?, phone=?, gender=?, plan_id=?, start_date=?, end_date=?, status=?, note=?, photo=? WHERE id=?')
+            ->execute([$name, $phone, $gender, $planId, $start, $end, $status, $note, $finalPhoto, $id]);
+        add_audit($pdo, $user['name'], 'Ubah member', $ex['code'] . ' ' . $name);
+        $savedId = $id;
+      } else {
+        $savedId = uuid_v4();
+        $code = next_member_code($pdo);
+        $token = random_qr_token(20);
+        $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)')
+            ->execute([$savedId, $code, $token, $name, $phone, $gender, $planId, $start, $end, $status, $note, $photo, now_iso()]);
+        add_audit($pdo, $user['name'], 'Member baru', $code . ' ' . $name);
+      }
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['memberId' => $savedId, 'data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'member_extend' && $method === 'POST') {
+    $memberId = trim((string)($body['memberId'] ?? ''));
+    $planId = trim((string)($body['planId'] ?? ''));
+    $pdo->beginTransaction();
+    try {
+      $stM = $pdo->prepare('SELECT * FROM members WHERE id = ? LIMIT 1');
+      $stM->execute([$memberId]);
+      $m = $stM->fetch();
+      if (!$m) throw new HttpException(404, 'Member tidak ditemukan.');
+
+      $stP = $pdo->prepare('SELECT * FROM plans WHERE id = ? LIMIT 1');
+      $stP->execute([$planId]);
+      $p = $stP->fetch();
+      if (!$p) throw new HttpException(404, 'Paket tidak ditemukan.');
+
+      $today = date('Y-m-d');
+      $state = membership_state($m, $today);
+      $tz = new DateTimeZone('Asia/Jakarta');
+      if ($state['ok'] && !empty($m['end_date'])) {
+        $startDt = DateTimeImmutable::createFromFormat('Y-m-d', $m['end_date'], $tz)->modify('+1 day');
+        $newStart = $m['start_date'];
+      } else {
+        $startDt = DateTimeImmutable::createFromFormat('Y-m-d', $today, $tz);
+        $newStart = $today;
+      }
+      $newEnd = $startDt->modify('+' . ((int)$p['days'] - 1) . ' days')->format('Y-m-d');
+      $newStatus = $m['status'] === 'inactive' ? 'active' : $m['status'];
+
+      $pdo->prepare('UPDATE members SET plan_id = ?, start_date = ?, end_date = ?, status = ? WHERE id = ?')
+          ->execute([$p['id'], $newStart, $newEnd, $newStatus, $m['id']]);
+      add_audit($pdo, $user['name'], 'Perpanjang paket', "{$m['code']} {$m['name']} — {$p['name']} s.d. " . date('d/m/Y', strtotime($newEnd)));
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['end' => $newEnd, 'data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  // Endpoint khusus Owner
+  if ($route === 'settings_save' && $method === 'POST') {
+    require_owner($pdo);
+    $gymName = substr(trim((string)($body['gymName'] ?? '')), 0, 120);
+    $openTime = (string)($body['openTime'] ?? '');
+    $closeTime = (string)($body['closeTime'] ?? '');
+    $capacity = (int)($body['capacity'] ?? 0);
+    $debounceSec = (int)($body['debounceSec'] ?? -1);
+    $forgetHours = (int)($body['forgetHours'] ?? 0);
+    if ($gymName === '' || !preg_match('/^\d{2}:\d{2}$/', $openTime) || !preg_match('/^\d{2}:\d{2}$/', $closeTime) || $closeTime <= $openTime) {
+      throw new HttpException(400, 'Jam buka/tutup atau nama gym tidak valid.');
+    }
+    if ($capacity < 1 || $debounceSec < 0 || $debounceSec > 600 || $forgetHours < 1 || $forgetHours > 24) {
+      throw new HttpException(400, 'Angka kapasitas, jeda scan, atau batas lupa keluar tidak valid.');
+    }
+    $pdo->prepare('UPDATE settings SET gym_name=?, open_time=?, close_time=?, capacity=?, debounce_sec=?, forget_hours=?, updated_at=? WHERE id=1')
+        ->execute([$gymName, $openTime, $closeTime, $capacity, $debounceSec, $forgetHours, now_iso()]);
+    add_audit($pdo, $user['name'], 'Ubah pengaturan', "$gymName ($openTime–$closeTime, kap. $capacity)");
+    bump_rev($pdo);
+    return ['data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'plans_save' && $method === 'POST') {
+    require_owner($pdo);
+    $plans = $body['plans'] ?? null;
+    if (!is_array($plans) || count($plans) < 1) throw new HttpException(400, 'Minimal satu paket.');
+    foreach ($plans as $p) {
+      if (empty(trim((string)($p['name'] ?? ''))) || (int)($p['days'] ?? 0) < 1) {
+        throw new HttpException(400, 'Nama paket dan durasi minimal 1 hari wajib diisi.');
+      }
+    }
+    $pdo->beginTransaction();
+    try {
+      $used = $pdo->query('SELECT DISTINCT plan_id FROM members WHERE plan_id IS NOT NULL')->fetchAll(PDO::FETCH_COLUMN);
+      $incomingIds = array_map(fn($p) => (string)$p['id'], $plans);
+      foreach ($used as $uid) {
+        if (!in_array($uid, $incomingIds, true)) {
+          throw new HttpException(400, 'Paket yang sedang dipakai member tidak bisa dihapus.');
+        }
+      }
+      $pdo->exec('DELETE FROM plans');
+      $ins = $pdo->prepare('INSERT INTO plans (id, name, days, price, sort_order) VALUES (?, ?, ?, ?, ?)');
+      foreach (array_values($plans) as $i => $p) {
+        $price = ($p['price'] ?? null) === null || $p['price'] === '' ? null : max(0, (int)$p['price']);
+        $ins->execute([substr((string)$p['id'], 0, 48), substr(trim((string)$p['name']), 0, 100), (int)$p['days'], $price, $i + 1]);
+      }
+      add_audit($pdo, $user['name'], 'Ubah paket', count($plans) . ' paket disimpan');
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'staff_create' && $method === 'POST') {
+    require_owner($pdo);
+    $name = substr(trim((string)($body['name'] ?? '')), 0, 120);
+    $email = strtolower(trim((string)($body['email'] ?? '')));
+    $pass = (string)($body['password'] ?? '');
+    $role = ($body['role'] ?? 'staff') === 'owner' ? 'owner' : 'staff';
+    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($pass) < 6) {
+      throw new HttpException(400, 'Nama, email valid, dan password minimal 6 karakter wajib diisi.');
+    }
+    $chk = $pdo->prepare('SELECT id FROM users WHERE email = ?');
+    $chk->execute([$email]);
+    if ($chk->fetch()) throw new HttpException(400, 'Email sudah terdaftar.');
+    $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
+        ->execute([uuid_v4(), $name, $email, password_hash($pass, PASSWORD_DEFAULT), $role, now_iso()]);
+    add_audit($pdo, $user['name'], 'Tambah akun staf', "$name ($email · $role)");
+    bump_rev($pdo);
+    return ['data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'staff_toggle' && $method === 'POST') {
+    require_owner($pdo);
+    $uid = trim((string)($body['userId'] ?? ''));
+    if ($uid === $user['id']) throw new HttpException(400, 'Tidak bisa menonaktifkan akun sendiri.');
+    $st = $pdo->prepare('SELECT id, name, active FROM users WHERE id = ?');
+    $st->execute([$uid]);
+    $target = $st->fetch();
+    if (!$target) throw new HttpException(404, 'Akun tidak ditemukan.');
+    $next = (int)$target['active'] === 1 ? 0 : 1;
+    $pdo->prepare('UPDATE users SET active = ? WHERE id = ?')->execute([$next, $uid]);
+    if ($next === 0) $pdo->prepare('DELETE FROM user_sessions WHERE user_id = ?')->execute([$uid]);
+    add_audit($pdo, $user['name'], $next ? 'Aktifkan akun' : 'Nonaktifkan akun', $target['name']);
+    bump_rev($pdo);
+    return ['data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'demo_clear' && $method === 'POST') {
+    require_owner($pdo);
+    $pdo->beginTransaction();
+    try {
+      $pdo->exec('DELETE FROM sessions WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
+      $pdo->exec('DELETE FROM denied WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
+      $pdo->exec('DELETE FROM members WHERE demo = 1');
+      add_audit($pdo, $user['name'], 'Hapus data demo', 'Data demo dibersihkan');
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'demo_seed' && $method === 'POST') {
+    require_owner($pdo);
+    $members = $body['members'] ?? [];
+    $sessions = $body['sessions'] ?? [];
+    $denied = $body['denied'] ?? [];
+    if (!is_array($members) || !count($members)) throw new HttpException(400, 'Payload demo kosong.');
+    $pdo->beginTransaction();
+    try {
+      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)');
+      foreach ($members as $m) {
+        $code = next_member_code($pdo);
+        $insM->execute([
+          (string)$m['id'], $code, (string)$m['token'], (string)$m['name'], (string)($m['phone'] ?? ''),
+          (string)($m['gender'] ?? ''), $m['planId'] ?? null, $m['start'] ?? null, $m['end'] ?? null,
+          (string)($m['status'] ?? 'active'), (string)($m['note'] ?? 'DATA DEMO'), null, (string)$m['createdAt'],
+        ]);
+      }
+      $insS = $pdo->prepare('INSERT INTO sessions (id, member_id, in_at, out_at, out_type, door, staff_name, note, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)');
+      foreach ($sessions as $s) {
+        $insS->execute([(string)$s['id'], (string)$s['memberId'], (string)$s['in'], $s['out'] ?? null, $s['outType'] ?? null, (string)($s['door'] ?? ''), (string)($s['staff'] ?? 'Demo'), (string)($s['note'] ?? '')]);
+      }
+      $insD = $pdo->prepare('INSERT INTO denied (id, member_id, raw_code, at, reason, door, demo) VALUES (?, ?, ?, ?, ?, ?, 1)');
+      foreach ($denied as $x) {
+        $insD->execute([(string)$x['id'], $x['memberId'] ?? null, (string)($x['raw'] ?? ''), (string)$x['at'], (string)$x['reason'], (string)($x['door'] ?? '')]);
+      }
+      add_audit($pdo, $user['name'], 'Isi data demo', count($members) . ' member demo');
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'import_json' && $method === 'POST') {
+    require_owner($pdo);
+    $snap = $body['snapshot'] ?? null;
+    if (!is_array($snap) || !is_array($snap['members'] ?? null) || !is_array($snap['sessions'] ?? null)) {
+      throw new HttpException(400, 'Format cadangan JSON tidak valid.');
+    }
+    $pdo->beginTransaction();
+    try {
+      $pdo->exec('DELETE FROM sessions');
+      $pdo->exec('DELETE FROM denied');
+      $pdo->exec('DELETE FROM members');
+      if (is_array($snap['plans'] ?? null) && count($snap['plans'])) {
+        $pdo->exec('DELETE FROM plans');
+        $insP = $pdo->prepare('INSERT INTO plans (id, name, days, price, sort_order) VALUES (?, ?, ?, ?, ?)');
+        foreach (array_values($snap['plans']) as $i => $p) {
+          $insP->execute([(string)$p['id'], (string)$p['name'], max(1, (int)$p['days']), ($p['price'] ?? null) === null ? null : (int)$p['price'], $i + 1]);
+        }
+      }
+      if (is_array($snap['settings'] ?? null)) {
+        $st = $snap['settings'];
+        $pdo->prepare('UPDATE settings SET gym_name=?, open_time=?, close_time=?, capacity=?, debounce_sec=?, forget_hours=?, updated_at=? WHERE id=1')
+            ->execute([
+              substr((string)($st['gymName'] ?? 'Vano Gym'), 0, 120),
+              (string)($st['openTime'] ?? '06:00'),
+              (string)($st['closeTime'] ?? '22:00'),
+              max(1, (int)($st['capacity'] ?? 50)),
+              max(0, (int)($st['debounceSec'] ?? 60)),
+              max(1, (int)($st['forgetHours'] ?? 4)),
+              now_iso(),
+            ]);
+      }
+      $insM = $pdo->prepare('INSERT INTO members (id, code, token, name, phone, gender, plan_id, start_date, end_date, status, note, photo, created_at, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      $maxSeq = (int)($snap['seq'] ?? 0);
+      foreach ($snap['members'] as $m) {
+        if (preg_match('/(\d+)$/', (string)($m['code'] ?? ''), $mm)) $maxSeq = max($maxSeq, (int)$mm[1]);
+        $insM->execute([
+          (string)$m['id'], (string)$m['code'], (string)$m['token'], (string)$m['name'], (string)($m['phone'] ?? ''),
+          (string)($m['gender'] ?? ''), $m['planId'] ?? null, $m['start'] ?? null, $m['end'] ?? null,
+          (string)($m['status'] ?? 'active'), (string)($m['note'] ?? ''), $m['photo'] ?? null, (string)($m['createdAt'] ?? now_iso()), !empty($m['demo']) ? 1 : 0,
+        ]);
+      }
+      $pdo->prepare("UPDATE meta SET v = ? WHERE k = 'seq'")->execute([(string)$maxSeq]);
+
+      $insS = $pdo->prepare('INSERT INTO sessions (id, member_id, in_at, out_at, out_type, door, staff_name, note, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      foreach ($snap['sessions'] as $s) {
+        $insS->execute([(string)$s['id'], (string)$s['memberId'], (string)$s['in'], $s['out'] ?? null, $s['outType'] ?? null, (string)($s['door'] ?? ''), (string)($s['staff'] ?? ''), (string)($s['note'] ?? ''), !empty($s['demo']) ? 1 : 0]);
+      }
+      $insD = $pdo->prepare('INSERT INTO denied (id, member_id, raw_code, at, reason, door, demo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      foreach (($snap['denied'] ?? []) as $x) {
+        $insD->execute([(string)$x['id'], $x['memberId'] ?? null, (string)($x['raw'] ?? ''), (string)$x['at'], (string)$x['reason'], (string)($x['door'] ?? ''), !empty($x['demo']) ? 1 : 0]);
+      }
+      add_audit($pdo, $user['name'], 'Pulihkan cadangan', count($snap['members']) . ' member, ' . count($snap['sessions']) . ' sesi');
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  throw new HttpException(404, 'Endpoint tidak ditemukan.');
+}
+
+if (PHP_SAPI !== 'cli' && !defined('GYM_API_TEST')) {
+  header('Content-Type: application/json; charset=utf-8');
+  header('Cache-Control: no-store');
+  try {
+    $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+    $route = (string)($_GET['route'] ?? '');
+    $res = handle_api_request($method, $route);
+    echo json_encode($res, JSON_UNESCAPED_UNICODE);
+  } catch (HttpException $e) {
+    http_response_code($e->status);
+    echo json_encode(['error' => $e->getMessage()], JSON_UNESCAPED_UNICODE);
+  } catch (Throwable $e) {
+    error_log('Gym API error: ' . $e->getMessage());
+    http_response_code(500);
+    echo json_encode(['error' => 'Terjadi gangguan pada server. Coba lagi sebentar.'], JSON_UNESCAPED_UNICODE);
+  }
+}

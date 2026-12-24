@@ -1,5 +1,7 @@
 node_modules/
 tests/out/
+api/config.php
+api/data/
 .env
 .env.*
 _site/

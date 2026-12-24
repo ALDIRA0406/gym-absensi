@@ -1,0 +1,11 @@
+Options -Indexes
+
+<FilesMatch "^(config\.php|config\.example\.php|db\.php|schema\.php|auth\.php|logic\.php)$|\.(sqlite|sqlite3|db|log|sql|env|json)$">
+  <IfModule mod_authz_core.c>
+    Require all denied
+  </IfModule>
+  <IfModule !mod_authz_core.c>
+    Order allow,deny
+    Deny from all
+  </IfModule>
+</FilesMatch>

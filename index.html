@@ -10,11 +10,11 @@
     // Terapkan tema tersimpan sebelum render agar tidak berkedip.
     try {
       var s = JSON.parse(localStorage.getItem('gymabsensi.v1') || '{}');
-      var t = (s.settings && s.settings.theme) || localStorage.getItem('gymabsensi.theme') || 'light';
+      var t = localStorage.getItem('gymabsensi.theme') || (s.settings && s.settings.theme) || 'light';
       document.documentElement.setAttribute('data-theme', t);
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="css/app.css?v=7">
+  <link rel="stylesheet" href="css/app.css?v=8">
   <link rel="preload" href="vendor/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
@@ -26,8 +26,12 @@
       </div>
       <nav class="nav" id="nav"></nav>
       <div class="sidebar-foot">
-        <button class="btn small" id="theme-btn" type="button">Tema gelap</button>
+        <div class="row" style="gap:6px">
+          <button class="btn small" id="theme-btn" type="button" style="flex:1">Tema gelap</button>
+          <button class="btn small" id="logout-btn" type="button" hidden>Keluar</button>
+        </div>
         <span id="staff-note"></span>
+        <span id="sync-foot" hidden></span>
       </div>
     </aside>
     <div class="main">
@@ -44,7 +48,7 @@
   <dialog id="dlg"></dialog>
   <script src="vendor/qrcode.js"></script>
   <script src="vendor/jsqr.min.js" defer></script>
-  <script type="module" src="js/app.js?v=7"></script>
+  <script type="module" src="js/app.js?v=8"></script>
   <noscript>Aplikasi ini membutuhkan JavaScript.</noscript>
 </body>
 </html>
