@@ -8,7 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>Absensi Gym</title>
   <meta name="description" content="Absensi member gym dengan QR lewat kamera HP, rekap harian, mingguan, bulanan, tahunan, dan ekspor Excel.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23b23f17'/%3E%3Cpath d='M7 12h3v8H7zM22 12h3v8h-3zM11 14h10v4H11z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="img/icon-180.png">
+  <link rel="apple-touch-icon" href="img/icon-180.png">
   <script>
     // Pastikan selalu memakai HTTPS di domain produksi agar kamera QR iPhone/HP berjalan, dan terapkan tema tersimpan.
     try {
@@ -22,14 +23,15 @@
       if (m) m.content = t === 'dark' ? '#15120e' : '#f5f2ed';
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="css/app.css?v=11">
+  <link rel="stylesheet" href="css/app.css?v=12">
   <link rel="preload" href="vendor/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar" id="sidebar" aria-label="Navigasi utama">
       <div class="brand">
-        <strong id="brand-name">Absensi Gym</strong>
+        <img src="img/logo.png" alt="Logo Vano Gym" class="brand-logo" width="640" height="218">
+        <strong id="brand-name" class="sr-only">Vano Gym</strong>
         <span>Absensi QR lewat kamera</span>
       </div>
       <nav class="nav" id="nav"></nav>
@@ -56,7 +58,7 @@
   <dialog id="dlg"></dialog>
   <script src="vendor/qrcode.js"></script>
   <script src="vendor/jsqr.min.js" defer></script>
-  <script type="module" src="js/app.js?v=11"></script>
+  <script type="module" src="js/app.js?v=12"></script>
   <noscript>Aplikasi ini membutuhkan JavaScript.</noscript>
 </body>
 </html>

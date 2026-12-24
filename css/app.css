@@ -81,6 +81,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   overflow-y: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom);
 }
 .brand { padding: 18px 18px 14px; border-bottom: 1px solid var(--line); }
+.brand-logo { display: block; width: auto; max-width: 172px; height: auto; max-height: 56px; object-fit: contain; margin-bottom: 6px; }
 .brand strong { display: block; font-size: 1.15rem; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
 .brand span { font-size: .85rem; color: var(--muted); }
 .nav { padding: 10px 10px 16px; flex: 1; }
@@ -255,9 +256,15 @@ dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; fle
 /* ---------- Auth & sinkronisasi ---------- */
 body.auth-mode .sidebar, body.auth-mode .topbar { display: none; }
 body.auth-mode .shell { grid-template-columns: 1fr; }
-body.auth-mode .page { max-width: 100%; padding: 24px 16px; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; }
-.auth-card { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 24px; display: grid; gap: 16px; }
+body.auth-mode .page {
+  max-width: 100%; padding: 24px 16px; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+  background:
+    linear-gradient(180deg, rgba(16, 13, 10, 0.56), rgba(16, 13, 10, 0.78)),
+    #16120d url('../img/login-bg.jpg') center / cover no-repeat;
+}
+.auth-card { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 24px; display: grid; gap: 16px; box-shadow: 0 20px 52px rgba(0, 0, 0, 0.42); }
 .auth-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+.auth-logo { display: block; width: auto; max-width: 184px; height: auto; max-height: 58px; object-fit: contain; margin-bottom: 6px; }
 .auth-head .btn { flex: none; white-space: nowrap; }
 .auth-head strong { display: block; font-size: 1.25rem; }
 .auth-form { display: grid; gap: 12px; }

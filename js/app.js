@@ -21,7 +21,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=11';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=12';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -113,11 +113,12 @@ function toggleTheme() {
 
 function renderAuthCard(title, sub, bodyHtml) {
   const d = getDb();
+  const gymName = d.settings.gymName || 'Vano Gym';
   view.innerHTML = `
     <div class="auth-card">
       <div class="auth-head">
         <div>
-          <strong>${esc(d.settings.gymName || 'Vano Gym')}</strong>
+          <img src="img/logo.png" alt="${esc(gymName)}" class="auth-logo" width="640" height="218">
           <span class="muted">${esc(sub)}</span>
         </div>
         <button class="btn small" id="auth-theme" type="button">${d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}</button>
@@ -910,7 +911,7 @@ function viewMember(id) {
       <div style="display:grid;gap:12px">
         <div class="print-area">
           <div class="card-id">
-            <header>${esc(d.settings.gymName)}</header>
+            <header style="display:flex;align-items:center;gap:8px"><img src="img/icon-180.png" alt="" width="24" height="24" style="border-radius:4px;flex:none"><span>${esc(d.settings.gymName)}</span></header>
             <div class="body">
               <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : ''}</div></div></div>
               <div class="qr">${qrSvg(qrPayload(m))}</div>
