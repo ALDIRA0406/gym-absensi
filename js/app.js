@@ -21,7 +21,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=8';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=9';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -155,8 +155,8 @@ function viewSetupOwner() {
     <form class="auth-form" id="f-owner">
       <div class="notice bad" id="auth-err" role="alert" hidden></div>
       <label class="field">Nama gym<input name="gymName" type="text" required value="${esc(getDb().settings.gymName || 'Vano Gym')}"></label>
-      <label class="field">Nama lengkap pemilik<input name="name" type="text" required placeholder="Contoh: Budi Santoso" autocomplete="name"></label>
-      <label class="field">Email<input name="email" type="email" required placeholder="pemilik@gym.com" autocomplete="username"></label>
+      <label class="field">Nama lengkap pemilik<input name="name" type="text" required placeholder="Contoh: Ruben" autocomplete="name"></label>
+      <label class="field">Username atau Email<input name="email" type="text" required minlength="3" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Contoh: ruben atau owner@gym.com" autocomplete="username"></label>
       <label class="field">Password<input name="password" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
       <label class="field">Ulangi password<input name="password2" type="password" required minlength="6" placeholder="Ketik ulang password" autocomplete="new-password"></label>
       <button class="btn primary" type="submit">Buat Akun Owner &amp; Masuk</button>
@@ -202,11 +202,11 @@ function viewLogin() {
     'Data member & laporan tersinkron online',
     `<form class="auth-form" id="f-login">
       <div class="notice bad" id="auth-err" role="alert" hidden></div>
-      <label class="field">Email<input name="email" type="email" required placeholder="nama@gym.com" autocomplete="username"></label>
+      <label class="field">Username atau Email<input name="email" type="text" required autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Contoh: ruben" autocomplete="username"></label>
       <label class="field">Password<input name="password" type="password" required placeholder="Password akun" autocomplete="current-password"></label>
       <button class="btn primary" type="submit">Masuk</button>
     </form>
-    <p class="muted" style="font-size:.88rem">Gunakan akun Owner atau Staf yang terdaftar. Hubungi Owner jika lupa password.</p>`
+    <p class="muted" style="font-size:.88rem">Gunakan akun Owner atau Staf yang terdaftar.</p>`
   );
   $('#f-login').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1180,7 +1180,7 @@ function viewSettings() {
         <section class="panel"><div class="panel-head"><h2>Akun aktif</h2></div><div class="panel-body" style="display:grid;gap:12px">
           <dl class="defs">
             <dt class="muted">Nama</dt><dd>${esc(user?.name ?? s.staffName)}</dd>
-            <dt class="muted">Email</dt><dd>${esc(user?.email ?? '—')}</dd>
+            <dt class="muted">Username / Email</dt><dd>${esc(user?.email ?? '—')}</dd>
             <dt class="muted">Peran</dt><dd><span class="chip">Staf / Kasir</span></dd>
           </dl>
           <div><button class="btn danger" id="settings-logout" type="button">Keluar akun</button></div>
@@ -1237,7 +1237,7 @@ function viewSettings() {
       ${online ? `
       <section class="panel"><div class="panel-head"><h2>Akun Owner dan Staf</h2><span class="muted">${(d.users || []).length} akun terdaftar</span></div><div class="panel-body" style="display:grid;gap:14px">
         <div class="table-wrap" id="staff-list">
-          <table><thead><tr><th>Nama</th><th>Email</th><th>Peran</th><th>Status</th><th></th></tr></thead><tbody>
+          <table><thead><tr><th>Nama</th><th>Username / Email</th><th>Peran</th><th>Status</th><th></th></tr></thead><tbody>
             ${(d.users || []).map((u) => `<tr>
               <td><b>${esc(u.name)}</b>${u.id === user?.id ? ' <span class="muted">(Anda)</span>' : ''}</td>
               <td>${esc(u.email)}</td>
@@ -1251,7 +1251,7 @@ function viewSettings() {
           <h3>Tambah akun kasir / staf baru</h3>
           <div class="grid-2">
             <label class="field">Nama lengkap<input name="name" type="text" required placeholder="Nama kasir/staf"></label>
-            <label class="field">Email login<input name="email" type="email" required placeholder="staf@gym.com" autocomplete="off"></label>
+            <label class="field">Username / Email login<input name="email" type="text" required minlength="3" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Contoh: kasir1 atau staf@gym.com" autocomplete="off"></label>
             <label class="field">Password<input name="password" type="password" required minlength="6" placeholder="Minimal 6 karakter" autocomplete="new-password"></label>
             <label class="field">Peran<select name="role"><option value="staff">Staf / Kasir</option><option value="owner">Owner</option></select></label>
           </div>

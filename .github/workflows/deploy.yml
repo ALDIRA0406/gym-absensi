@@ -62,7 +62,9 @@ jobs:
           DB_NAME: ${{ secrets.DB_NAME }}
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASS: ${{ secrets.DB_PASS }}
-          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          OWNER_NAME: ${{ secrets.OWNER_NAME }}
+          OWNER_LOGIN: ${{ secrets.OWNER_LOGIN }}
+          OWNER_PASS: ${{ secrets.OWNER_PASS }}
         run: |
           mkdir -p _stage/api
           cp index.html .htaccess _stage/
@@ -79,6 +81,15 @@ jobs:
                 "db_user" => getenv("DB_USER") ?: "",
                 "db_pass" => getenv("DB_PASS") ?: "",
               ];
+              $oLogin = strtolower(trim((string)getenv("OWNER_LOGIN")));
+              $oPass = (string)getenv("OWNER_PASS");
+              if ($oLogin !== "" && $oPass !== "") {
+                $cfg["bootstrap_owner"] = [
+                  "name" => trim((string)getenv("OWNER_NAME")) ?: "Owner",
+                  "login" => $oLogin,
+                  "password_hash" => password_hash($oPass, PASSWORD_BCRYPT),
+                ];
+              }
               $code = "<?php\ndeclare(strict_types=1);\nreturn " . var_export($cfg, true) . ";\n";
               file_put_contents("_stage/api/config.php", $code);
             '

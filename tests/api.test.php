@@ -132,5 +132,29 @@ $manOut = call_api('POST', 'manual_checkout', ['sessionId' => $staffScan['result
 $auditActions = array_column($manOut['data']['audit'], 'action');
 ok('keluarkan manual dicatat ke audit', in_array('Keluarkan manual', $auditActions, true));
 
+// 7. Tambah staf pakai username biasa (tanpa @) & cek bootstrap_owner idempoten
+login_as($pdo, 'owner@vanogym.test', 'rahasia123');
+$stUserRes = call_api('POST', 'staff_create', [
+  'name' => 'Kasir Sore',
+  'email' => 'kasirsore',
+  'password' => 'sore123',
+  'role' => 'staff',
+]);
+$stLogin = login_as($pdo, 'kasirsore', 'sore123');
+ok('staf bisa dibuat dan login pakai username biasa', $stLogin['user']['email'] === 'kasirsore');
+
+$memPdo = new PDO('sqlite::memory:', null, null, [
+  PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+  PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+]);
+require_once __DIR__ . '/../api/schema.php';
+$memPdo->exec('CREATE TABLE IF NOT EXISTS users (id VARCHAR(48) PRIMARY KEY, name VARCHAR(120) NOT NULL, email VARCHAR(160) NOT NULL UNIQUE, password_hash VARCHAR(255) NOT NULL, role VARCHAR(16) NOT NULL, active TINYINT NOT NULL DEFAULT 1, created_at VARCHAR(32) NOT NULL)');
+$memPdo->exec('CREATE TABLE IF NOT EXISTS audit_logs (id VARCHAR(48) PRIMARY KEY, at VARCHAR(32) NOT NULL, staff_name VARCHAR(120) NOT NULL, action VARCHAR(80) NOT NULL, detail TEXT NOT NULL)');
+$bootCfg = ['bootstrap_owner' => ['name' => 'Ruben', 'login' => 'ruben', 'password_hash' => password_hash('vanogym', PASSWORD_BCRYPT)]];
+ensure_bootstrap_owner($memPdo, $bootCfg);
+ensure_bootstrap_owner($memPdo, $bootCfg);
+$bootRow = $memPdo->query("SELECT name, email, password_hash, role FROM users")->fetch();
+ok('bootstrap owner ruben dibuat sekali & password cocok', $bootRow && $bootRow['email'] === 'ruben' && password_verify('vanogym', $bootRow['password_hash']) && (int)$memPdo->query("SELECT COUNT(*) FROM users")->fetchColumn() === 1);
+
 echo "\n$passed uji API PHP lulus\n";
 @unlink($dbFile); @unlink($cfgFile); @rmdir($tmpDir);

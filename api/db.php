@@ -39,7 +39,29 @@ function get_pdo(): PDO {
   }
   require_once __DIR__ . '/schema.php';
   ensure_schema($pdo);
+  ensure_bootstrap_owner($pdo, $cfg);
   return $pdo;
+}
+
+function ensure_bootstrap_owner(PDO $pdo, array $cfg): void {
+  $bo = $cfg['bootstrap_owner'] ?? null;
+  if (!is_array($bo)) return;
+  $login = strtolower(trim((string)($bo['login'] ?? '')));
+  $name = trim((string)($bo['name'] ?? 'Owner')) ?: 'Owner';
+  $hash = (string)($bo['password_hash'] ?? '');
+  if ($login === '' || $hash === '') return;
+
+  $ownerCnt = (int)$pdo->query("SELECT COUNT(*) FROM users WHERE role = 'owner'")->fetchColumn();
+  if ($ownerCnt > 0) return;
+
+  $chk = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
+  $chk->execute([$login]);
+  if ($chk->fetch()) return;
+
+  $pdo->prepare("INSERT INTO users (id, name, email, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, 'owner', 1, ?)")
+      ->execute([uuid_v4(), $name, $login, $hash, now_iso()]);
+  $pdo->prepare('INSERT INTO audit_logs (id, at, staff_name, action, detail) VALUES (?, ?, ?, ?, ?)')
+      ->execute([uuid_v4(), now_iso(), $name, 'Setup owner', "Akun owner awal disiapkan ($login)"]);
 }
 
 function db_is_sqlite(PDO $pdo): bool {

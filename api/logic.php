@@ -142,10 +142,10 @@ function process_scan_server(PDO $pdo, string $raw, string $door, string $staffN
   $member = $st->fetch();
 
   if (!$member && $allowName) {
-    $q = mb_strtolower($clean, 'UTF-8');
+    $q = function_exists('mb_strtolower') ? mb_strtolower($clean, 'UTF-8') : strtolower($clean);
     $all = $pdo->query('SELECT * FROM members')->fetchAll();
-    $exact = array_values(array_filter($all, fn($m) => mb_strtolower(trim($m['name']), 'UTF-8') === $q));
-    $matches = $exact ?: array_values(array_filter($all, fn($m) => mb_stripos($m['name'], $clean, 0, 'UTF-8') !== false));
+    $exact = array_values(array_filter($all, fn($m) => (function_exists('mb_strtolower') ? mb_strtolower(trim($m['name']), 'UTF-8') : strtolower(trim($m['name']))) === $q));
+    $matches = $exact ?: array_values(array_filter($all, fn($m) => (function_exists('mb_stripos') ? mb_stripos($m['name'], $clean, 0, 'UTF-8') : stripos($m['name'], $clean)) !== false));
     if (count($matches) === 1) {
       $member = $matches[0];
     } elseif (count($matches) > 1) {

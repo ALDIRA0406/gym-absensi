@@ -13,6 +13,11 @@ function read_json_body(?string $rawOverride = null): array {
   return $data;
 }
 
+function valid_login_id(string $id): bool {
+  return filter_var($id, FILTER_VALIDATE_EMAIL) !== false
+    || preg_match('/^[a-z0-9][a-z0-9._-]{1,62}[a-z0-9]$/', $id) === 1;
+}
+
 function assert_csrf(): void {
   if (PHP_SAPI === 'cli') return;
   if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'fetch') {
@@ -66,7 +71,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $pass = (string)($body['password'] ?? '');
     $gymName = trim((string)($body['gymName'] ?? ''));
     if ($name === '' || strlen($name) > 120) throw new HttpException(400, 'Nama owner wajib diisi.');
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) throw new HttpException(400, 'Email tidak valid.');
+    if (!valid_login_id($email)) throw new HttpException(400, 'Username atau email tidak valid (minimal 3 karakter huruf/angka, atau email valid).');
     if (strlen($pass) < 6) throw new HttpException(400, 'Password minimal 6 karakter.');
 
     $pdo->beginTransaction();
@@ -93,14 +98,14 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
   if ($route === 'login' && $method === 'POST') {
     $email = strtolower(trim((string)($body['email'] ?? '')));
     $pass = (string)($body['password'] ?? '');
-    if ($email === '' || $pass === '') throw new HttpException(400, 'Email dan password wajib diisi.');
+    if ($email === '' || $pass === '') throw new HttpException(400, 'Username/email dan password wajib diisi.');
     check_login_throttle($pdo, $email);
     $st = $pdo->prepare('SELECT * FROM users WHERE email = ? LIMIT 1');
     $st->execute([$email]);
     $u = $st->fetch();
     if (!$u || !password_verify($pass, $u['password_hash'])) {
       record_login_fail($pdo, $email);
-      throw new HttpException(401, 'Email atau password salah.');
+      throw new HttpException(401, 'Username/email atau password salah.');
     }
     if ((int)$u['active'] !== 1) throw new HttpException(403, 'Akun ini dinonaktifkan oleh Owner.');
     clear_login_fail($pdo, $email);
@@ -321,12 +326,12 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $email = strtolower(trim((string)($body['email'] ?? '')));
     $pass = (string)($body['password'] ?? '');
     $role = ($body['role'] ?? 'staff') === 'owner' ? 'owner' : 'staff';
-    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($pass) < 6) {
-      throw new HttpException(400, 'Nama, email valid, dan password minimal 6 karakter wajib diisi.');
+    if ($name === '' || !valid_login_id($email) || strlen($pass) < 6) {
+      throw new HttpException(400, 'Nama, username/email valid, dan password minimal 6 karakter wajib diisi.');
     }
     $chk = $pdo->prepare('SELECT id FROM users WHERE email = ?');
     $chk->execute([$email]);
-    if ($chk->fetch()) throw new HttpException(400, 'Email sudah terdaftar.');
+    if ($chk->fetch()) throw new HttpException(400, 'Username atau email sudah terdaftar.');
     $pdo->prepare('INSERT INTO users (id, name, email, password_hash, role, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
         ->execute([uuid_v4(), $name, $email, password_hash($pass, PASSWORD_DEFAULT), $role, now_iso()]);
     add_audit($pdo, $user['name'], 'Tambah akun staf', "$name ($email · $role)");
