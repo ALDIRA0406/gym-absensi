@@ -17,7 +17,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, cameraSupport, explainCameraError, isScanning } from './scan.js';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -167,9 +167,11 @@ function viewCheckin() {
         <div class="scan-tools">
           <div class="row">
             <button class="btn primary" id="cam-btn" type="button">Nyalakan kamera</button>
+            <button class="btn" id="flip-btn" type="button">Pakai kamera depan</button>
+            <button class="btn" id="torch-btn" type="button" hidden>Lampu</button>
             <label class="btn" for="qr-file" style="cursor:pointer">Scan foto QR</label>
             <input id="qr-file" type="file" accept="image/*" class="sr-only">
-            <select id="cam-select" aria-label="Pilih kamera" hidden></select>
+            <select id="cam-select" aria-label="Pilih lensa kamera" hidden></select>
           </div>
           <p class="muted" id="cam-msg" aria-live="polite"></p>
           <form class="manual" id="manual" autocomplete="off">
@@ -301,46 +303,68 @@ function viewCheckin() {
   });
 
   const camBtn = $('#cam-btn');
+  const flipBtn = $('#flip-btn');
+  const torchBtn = $('#torch-btn');
   const camMsg = $('#cam-msg');
   const camSel = $('#cam-select');
-  const CAM_PREF_KEY = 'gymabsensi.cam';
+  const CAM_MODE_KEY = 'gymabsensi.camMode';
+  const loadCamMode = () => { try { return localStorage.getItem(CAM_MODE_KEY) === 'front' ? 'front' : 'back'; } catch { return 'back'; } };
+  const saveCamMode = (m) => { try { localStorage.setItem(CAM_MODE_KEY, m); } catch { /* abaikan */ } };
+  let camMode = loadCamMode();
+  let torchOn = false;
+
+  const syncFlipBtn = () => {
+    flipBtn.textContent = camMode === 'back' ? 'Pakai kamera depan' : 'Pakai kamera belakang';
+  };
+  syncFlipBtn();
+
   const stopUi = () => {
     camBtn.textContent = 'Nyalakan kamera';
+    torchBtn.hidden = true;
+    torchOn = false;
+    torchBtn.textContent = 'Lampu';
     readerEl.innerHTML = idleHtml;
   };
-  const savedCam = () => { try { return localStorage.getItem(CAM_PREF_KEY) || null; } catch { return null; } };
-  const saveCam = (id) => { try { if (id) localStorage.setItem(CAM_PREF_KEY, id); } catch { /* abaikan */ } };
 
-  const start = async (deviceId = null) => {
+  const start = async (target = { mode: camMode }) => {
     const sup = cameraSupport();
     if (!sup.ok) { camMsg.textContent = sup.msg; return; }
-    camMsg.textContent = 'Menyalakan kamera...';
+    camMsg.textContent = target.mode === 'front' ? 'Menyalakan kamera depan...' : target.mode === 'back' ? 'Menyalakan kamera belakang...' : 'Menyalakan kamera pilihan...';
     camBtn.disabled = true;
+    flipBtn.disabled = true;
+    camSel.disabled = true;
+    torchBtn.hidden = true;
+    torchOn = false;
     try {
       readerEl.innerHTML = '';
-      let chosen = deviceId;
-      if (!chosen) {
-        const pref = savedCam();
-        if (pref) {
-          const camsNow = await listCameras();
-          if (camsNow.some((c) => c.id === pref)) chosen = pref;
-        }
+      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), target);
+      if (target.mode === 'back' || target.mode === 'front') {
+        camMode = info.usedFallback && target.mode === 'back' ? 'front' : target.mode;
+        saveCamMode(camMode);
+        syncFlipBtn();
       }
-      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), chosen);
       camBtn.textContent = 'Matikan kamera';
-      camMsg.textContent = info.label ? `Kamera aktif (${info.label}). Arahkan QR ke kamera.` : 'Kamera aktif. Arahkan QR ke kamera.';
+      const camLabel = info.label || (camMode === 'front' ? 'Kamera depan' : 'Kamera belakang');
+      camMsg.textContent = info.usedFallback
+        ? `Kamera belakang tidak tersedia di perangkat ini; memakai ${camLabel}.`
+        : `Kamera aktif (${camLabel}). Arahkan QR ke kamera.`;
+      if (info.hasTorch) {
+        torchBtn.hidden = false;
+        torchBtn.textContent = 'Lampu: Mati';
+      }
       const cams = await listCameras();
       if (cams.length > 1) {
         camSel.hidden = false;
         camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
         if (info.deviceId && cams.some((c) => c.id === info.deviceId)) camSel.value = info.deviceId;
       }
-      if (info.deviceId) saveCam(info.deviceId);
     } catch (err) {
       stopUi();
       camMsg.textContent = explainCameraError(err);
     } finally {
       camBtn.disabled = false;
+      flipBtn.disabled = false;
+      camSel.disabled = false;
     }
   };
   camBtn.addEventListener('click', async () => {
@@ -349,10 +373,25 @@ function viewCheckin() {
       stopUi();
       camMsg.textContent = 'Kamera dimatikan.';
     } else {
-      start(camSel.hidden ? null : camSel.value);
+      start({ mode: camMode });
     }
   });
-  camSel.addEventListener('change', () => { saveCam(camSel.value); start(camSel.value); });
+  flipBtn.addEventListener('click', () => {
+    camMode = camMode === 'back' ? 'front' : 'back';
+    saveCamMode(camMode);
+    syncFlipBtn();
+    start({ mode: camMode });
+  });
+  torchBtn.addEventListener('click', async () => {
+    const next = !torchOn;
+    if (await setTorch('reader', next)) {
+      torchOn = next;
+      torchBtn.textContent = torchOn ? 'Lampu: Nyala' : 'Lampu: Mati';
+    } else {
+      toast('Lampu kilat tidak didukung oleh lensa ini.');
+    }
+  });
+  camSel.addEventListener('change', () => start({ mode: 'device', deviceId: camSel.value }));
   $('#qr-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
