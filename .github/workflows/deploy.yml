@@ -116,13 +116,96 @@ jobs:
             echo "has_ftp=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Unggah ke InfinityFree (vanogym.infinityfreeapp.com)
+      - name: Unggah terverifikasi ukuran ke InfinityFree (vanogym.infinityfreeapp.com)
         if: steps.prep.outputs.has_ftp == 'true'
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          local-dir: _stage/
-          server-dir: /vanogym.infinityfreeapp.com/htdocs/
-          exclude: ${{ steps.prep.outputs.exclude }}
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          DB_READY: ${{ steps.prep.outputs.db_ready }}
+        run: |
+          python3 - <<'PY'
+          import ftplib, os, sys
+
+          host = os.environ['FTP_SERVER']
+          user = os.environ['FTP_USERNAME']
+          passwd = os.environ['FTP_PASSWORD']
+          db_ready = os.environ.get('DB_READY') == 'true'
+          root_dir = '/vanogym.infinityfreeapp.com/htdocs'
+          stage_dir = '_stage'
+
+          def connect():
+              ftp = ftplib.FTP(host, timeout=30)
+              ftp.login(user, passwd)
+              ftp.set_pasv(True)
+              return ftp
+
+          ftp = connect()
+          for stale in ('.ftp-deploy-sync-state.json', 'index2.html'):
+              try:
+                  ftp.delete(f'{root_dir}/{stale}')
+                  print(f'deleted stale: {stale}')
+              except Exception:
+                  pass
+
+          created_dirs = set()
+          def ensure_dir(remote_dir):
+              if remote_dir in created_dirs:
+                  return
+              cur = ''
+              for p in [x for x in remote_dir.split('/') if x]:
+                  cur += '/' + p
+                  if cur not in created_dirs:
+                      try:
+                          ftp.mkd(cur)
+                      except ftplib.error_perm:
+                          pass
+                      created_dirs.add(cur)
+
+          for dirpath, _, filenames in sorted(os.walk(stage_dir)):
+              rel_dir = os.path.relpath(dirpath, stage_dir).replace('\\', '/')
+              remote_dir = root_dir if rel_dir == '.' else f'{root_dir}/{rel_dir}'
+              ensure_dir(remote_dir)
+              for fn in sorted(filenames):
+                  local_path = os.path.join(dirpath, fn)
+                  rel_path = fn if rel_dir == '.' else f'{rel_dir}/{fn}'
+                  if rel_path == 'api/config.php' and not db_ready:
+                      continue
+                  remote_path = f'{remote_dir}/{fn}'
+                  local_size = os.path.getsize(local_path)
+
+                  if rel_path.startswith('vendor/'):
+                      try:
+                          if ftp.size(remote_path) == local_size and local_size > 0:
+                              print(f'skip (ok): {rel_path} ({local_size} B)')
+                              continue
+                      except Exception:
+                          pass
+
+                  ok = False
+                  for attempt in range(1, 5):
+                      try:
+                          with open(local_path, 'rb') as f:
+                              ftp.storbinary(f'STOR {remote_path}', f)
+                          rsize = ftp.size(remote_path)
+                          if rsize == local_size:
+                              print(f'uploaded ok: {rel_path} ({local_size} B)')
+                              ok = True
+                              break
+                          print(f'retry {attempt} size mismatch {rel_path}: remote={rsize} local={local_size}')
+                      except Exception as exc:
+                          print(f'retry {attempt} error {rel_path}: {exc}')
+                          try: ftp.quit()
+                          except Exception: pass
+                          ftp = connect()
+                          created_dirs.clear()
+                          ensure_dir(remote_dir)
+                  if not ok:
+                      sys.exit(f'GAGAL unggah terverifikasi: {rel_path}')
+
+          try:
+              ftp.quit()
+          except Exception:
+              pass
+          print('Semua file terunggah dan ukuran byte terverifikasi cocok.')
+          PY
