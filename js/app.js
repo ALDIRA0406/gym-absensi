@@ -17,7 +17,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=7';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -335,6 +335,26 @@ function viewCheckin() {
     readerEl.innerHTML = idleHtml;
   };
 
+  const applyCameraInfo = async (info) => {
+    camBtn.textContent = 'Matikan kamera';
+    const camLabel = info.label || (camMode === 'front' ? 'Kamera depan' : 'Kamera belakang');
+    camMsg.textContent = info.usedFallback
+      ? `Kamera belakang tidak tersedia di perangkat ini; memakai ${camLabel}.`
+      : `Kamera aktif (${camLabel}). Arahkan QR ke kamera.`;
+    if (info.hasTorch) {
+      torchBtn.hidden = false;
+      torchBtn.textContent = 'Lampu: Mati';
+    } else {
+      torchBtn.hidden = true;
+    }
+    const cams = await listCameras();
+    if (cams.length > 1) {
+      camSel.hidden = false;
+      camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
+      if (info.deviceId && cams.some((c) => c.id === info.deviceId)) camSel.value = info.deviceId;
+    }
+  };
+
   const start = async (target = { mode: camMode }) => {
     const sup = cameraSupport();
     if (!sup.ok) { camMsg.textContent = sup.msg; return; }
@@ -358,32 +378,22 @@ function viewCheckin() {
           stopUi();
           camMsg.textContent = msg;
         },
-        ({ width, height }) => {
+        ({ width, height, label }) => {
           blackHelp.hidden = false;
-          camMsg.textContent = `Kamera terhubung (${width}×${height}) tetapi gambar masih hitam. Coba buka di aplikasi Safari atau pakai Scan foto QR.`;
+          camMsg.textContent = `Kamera terhubung (${label || 'Kamera'}, ${width}×${height}) tetapi gambar masih hitam. Coba ganti lensa lain, buka di aplikasi Safari, atau pakai Scan foto QR.`;
+        },
+        (switchedInfo) => {
+          blackHelp.hidden = true;
+          applyCameraInfo(switchedInfo);
         }
       );
       if (!info) return;
       if (target.mode === 'back' || target.mode === 'front') {
-        camMode = info.usedFallback && target.mode === 'back' ? 'front' : target.mode;
+        camMode = target.mode;
         saveCamMode(camMode);
         syncFlipBtn();
       }
-      camBtn.textContent = 'Matikan kamera';
-      const camLabel = info.label || (camMode === 'front' ? 'Kamera depan' : 'Kamera belakang');
-      camMsg.textContent = info.usedFallback
-        ? `Kamera belakang tidak tersedia di perangkat ini; memakai ${camLabel}.`
-        : `Kamera aktif (${camLabel}). Arahkan QR ke kamera.`;
-      if (info.hasTorch) {
-        torchBtn.hidden = false;
-        torchBtn.textContent = 'Lampu: Mati';
-      }
-      const cams = await listCameras();
-      if (cams.length > 1) {
-        camSel.hidden = false;
-        camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
-        if (info.deviceId && cams.some((c) => c.id === info.deviceId)) camSel.value = info.deviceId;
-      }
+      await applyCameraInfo(info);
     } catch (err) {
       stopUi();
       camMsg.textContent = explainCameraError(err);

@@ -1,5 +1,5 @@
-// Pemindai QR langsung lewat getUserMedia + <video> (kompatibel iPhone Safari/iOS, Android, laptop)
-// memakai BarcodeDetector native bila tersedia atau jsQR sebagai decoder universal.
+// Pemindai QR langsung lewat getUserMedia -> <canvas> preview & decoder (kompatibel iPhone Safari/WebKit, Android, laptop).
+// Merender frame ke <canvas> agar tidak terkena bug layer <video> hitam di iOS WebKit.
 
 let jsqrPromise = null;
 function loadJsQR() {
@@ -32,9 +32,11 @@ function getBarcodeDetector() {
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 const REAR_RE = /back|rear|belakang|environment|traseira|arrière|trasera/i;
+const MULTI_RE = /dual|triple|ultra|tele|macro|ganda|tiga|lebar|wide/i;
 const FRONT_RE = /front|user|depan|selfie|facetime/i;
 
-let session = null; // { stream, video, timer, track, hostId, stopCallback }
+let session = null; // { stream, video, canvas, track, raf, blackTimer, stopLoop }
+let scanGen = 0;
 
 export function cameraSupport() {
   if (!globalThis.isSecureContext) {
@@ -56,12 +58,6 @@ function isHardwareBusy(e) {
   const name = e?.name || '';
   const msg = String(e?.message || e || '');
   return name === 'NotReadableError' || name === 'AbortError' || /NotReadableError|TrackStartError|in use|could not start/i.test(msg);
-}
-
-function isConstraintError(e) {
-  const name = e?.name || '';
-  const msg = String(e?.message || e || '');
-  return name === 'OverconstrainedError' || name === 'NotFoundError' || /OverconstrainedError|NotFoundError|constraint|not found|requested device/i.test(msg);
 }
 
 export function explainCameraError(e) {
@@ -95,6 +91,14 @@ export async function listCameras() {
   } catch {
     return [];
   }
+}
+
+/** Urutkan kamera belakang: lensa utama tunggal dulu sebelum dual/triple/wide. */
+function sortedRearCameras(cams) {
+  const rear = cams.filter((c) => REAR_RE.test(c.label));
+  const single = rear.filter((c) => !MULTI_RE.test(c.label));
+  const multi = rear.filter((c) => MULTI_RE.test(c.label));
+  return [...single, ...multi];
 }
 
 function getActiveTrack() {
@@ -144,7 +148,7 @@ async function openPreferredStream(target) {
   } catch (err) {
     if (isPermissionDenied(err)) throw err;
     const cams = await listCameras();
-    const rear = cams.filter((c) => REAR_RE.test(c.label));
+    const rear = sortedRearCameras(cams);
     for (const c of rear) {
       try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
     }
@@ -179,61 +183,16 @@ function waitVideoReady(video, timeoutMs = 2000) {
   });
 }
 
-function startDecodeLoop(video, onCode) {
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  let busy = false;
-  let stopped = false;
-
-  const tick = async () => {
-    if (stopped || !session || session.video !== video) return;
-    if (!busy && !video.paused && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-      busy = true;
-      try {
-        const detector = await getBarcodeDetector();
-        if (detector) {
-          const hits = await detector.detect(video);
-          const hit = hits.find((h) => h.rawValue);
-          if (hit) onCode(hit.rawValue);
-        } else {
-          const decode = await loadJsQR();
-          const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
-          const w = Math.max(1, Math.round(video.videoWidth * scale));
-          const h = Math.max(1, Math.round(video.videoHeight * scale));
-          if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-          }
-          ctx.drawImage(video, 0, 0, w, h);
-          const img = ctx.getImageData(0, 0, w, h);
-          const res = decode(img.data, w, h, { inversionAttempts: 'attemptBoth' });
-          if (res?.data) onCode(res.data);
-        }
-      } catch {
-        /* abaikan error decode satu frame */
-      } finally {
-        busy = false;
-      }
-    }
-    if (!stopped && session && session.video === video) {
-      session.timer = setTimeout(tick, 110);
-    }
-  };
-  session.timer = setTimeout(tick, 100);
-  return () => { stopped = true; };
-}
-
-function isVideoBlack(video) {
-  if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return true;
+function isCanvasBlack(canvas, ctx) {
+  if (!canvas.width || !canvas.height) return true;
   try {
-    const c = document.createElement('canvas');
-    c.width = 16;
-    c.height = 16;
-    const ctx = c.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(video, 0, 0, 16, 16);
-    const d = ctx.getImageData(0, 0, 16, 16).data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i] > 4 || d[i + 1] > 4 || d[i + 2] > 4) return false;
+    const stepX = Math.max(1, Math.floor(canvas.width / 8));
+    const stepY = Math.max(1, Math.floor(canvas.height / 8));
+    for (let y = Math.floor(stepY / 2); y < canvas.height; y += stepY) {
+      for (let x = Math.floor(stepX / 2); x < canvas.width; x += stepX) {
+        const d = ctx.getImageData(x, y, 1, 1).data;
+        if (d[0] > 4 || d[1] > 4 || d[2] > 4) return false;
+      }
     }
     return true;
   } catch {
@@ -241,30 +200,25 @@ function isVideoBlack(video) {
   }
 }
 
-/**
- * Nyalakan kamera dan mulai membaca QR.
- * target: { mode: 'back' | 'front' | 'device', deviceId?: string }
- */
-export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded = null, onBlackFrame = null) {
-  const host = document.getElementById(elId);
-  if (!host) throw new Error('Area kamera tidak ditemukan.');
-  await stopScan();
-
-  const { stream, usedFallback } = await openPreferredStream(target);
+async function mountStream(host, stream, onCode) {
   const track = stream.getVideoTracks()[0] ?? null;
-
   const video = document.createElement('video');
-  // Pasang elemen ke DOM terlebih dahulu agar iOS WebKit tidak membekukan render video.
-  host.replaceChildren(video);
   video.setAttribute('playsinline', '');
   video.setAttribute('autoplay', '');
   video.setAttribute('muted', '');
   video.playsInline = true;
   video.autoplay = true;
   video.muted = true;
+  // Video tetap di dalam #reader (terlihat oleh iOS WebKit agar frame tidak dijeda), tertutup oleh canvas preview.
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 480;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+  host.replaceChildren(video, canvas);
   video.srcObject = stream;
 
-  const cur = { stream, video, track, timer: null, blackTimer: null, hostId: elId, stopLoop: null };
+  const cur = { stream, video, canvas, ctx, track, raf: 0, blackTimer: null, host, stopLoop: null, stopped: false };
   session = cur;
 
   try {
@@ -279,13 +233,48 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
     return null;
   }
 
-  if (video.videoWidth > 0 && video.videoHeight > 0) {
-    video.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
-  }
-
-  // Mulai muat jsQR & detector di latar belakang jika belum termuat
   getBarcodeDetector();
   loadJsQR().catch(() => {});
+
+  let lastDecodeAt = 0;
+  let decoding = false;
+  const renderAndScan = () => {
+    if (cur.stopped || session !== cur) return;
+    if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+      const w = Math.max(1, Math.round(video.videoWidth * scale));
+      const h = Math.max(1, Math.round(video.videoHeight * scale));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      ctx.drawImage(video, 0, 0, w, h);
+
+      const now = performance.now();
+      if (!decoding && now - lastDecodeAt >= 110) {
+        lastDecodeAt = now;
+        decoding = true;
+        Promise.resolve()
+          .then(async () => {
+            const detector = await getBarcodeDetector();
+            if (detector) {
+              const hits = await detector.detect(canvas);
+              const hit = hits.find((x) => x.rawValue);
+              if (hit) { onCode(hit.rawValue); return; }
+            }
+            const decode = await loadJsQR();
+            const img = ctx.getImageData(0, 0, w, h);
+            const res = decode(img.data, w, h, { inversionAttempts: 'attemptBoth' });
+            if (res?.data) onCode(res.data);
+          })
+          .catch(() => {})
+          .finally(() => { decoding = false; });
+      }
+    }
+    cur.raf = requestAnimationFrame(renderAndScan);
+  };
+  cur.raf = requestAnimationFrame(renderAndScan);
+  cur.stopLoop = () => { cur.stopped = true; cancelAnimationFrame(cur.raf); };
 
   const settings = track?.getSettings?.() ?? {};
   const caps = track?.getCapabilities?.() ?? {};
@@ -293,32 +282,82 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
     track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
   }
 
-  if (track) {
-    track.addEventListener('ended', () => {
-      if (session === cur) {
+  return {
+    cur,
+    track,
+    info: {
+      deviceId: settings.deviceId ?? null,
+      label: track?.label || '',
+      facingMode: settings.facingMode ?? null,
+      hasTorch: !!caps.torch,
+    },
+  };
+}
+
+/**
+ * Nyalakan kamera dan mulai membaca QR.
+ * target: { mode: 'back' | 'front' | 'device', deviceId?: string }
+ */
+export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded = null, onBlackFrame = null, onAutoSwitch = null) {
+  const host = document.getElementById(elId);
+  if (!host) throw new Error('Area kamera tidak ditemukan.');
+  await stopScan();
+  const myGen = ++scanGen;
+
+  const { stream, usedFallback } = await openPreferredStream(target);
+  if (myGen !== scanGen) { stream.getTracks().forEach((t) => t.stop()); return null; }
+  const mounted = await mountStream(host, stream, onCode);
+  if (!mounted || myGen !== scanGen) return null;
+
+  const { cur, track, info } = mounted;
+  const attachEnd = (c, tr) => {
+    if (!tr) return;
+    tr.addEventListener('ended', () => {
+      if (session === c) {
         stopScan();
         onEnded?.('Kamera berhenti (layar terkunci atau pindah aplikasi). Ketuk Nyalakan kamera untuk lanjut.');
       }
     }, { once: true });
-  }
-
-  if (onBlackFrame) {
-    cur.blackTimer = setTimeout(() => {
-      if (session === cur && isVideoBlack(video)) {
-        onBlackFrame({ width: video.videoWidth, height: video.videoHeight });
-      }
-    }, 1400);
-  }
-
-  cur.stopLoop = startDecodeLoop(video, onCode);
-
-  return {
-    deviceId: settings.deviceId ?? null,
-    label: track?.label || '',
-    facingMode: settings.facingMode ?? null,
-    hasTorch: !!caps.torch,
-    usedFallback,
   };
+  attachEnd(cur, track);
+
+  // Cek frame hitam: di beberapa iPhone, lensa "Back Dual Wide" bisa hitam sementara "Back Camera" normal.
+  cur.blackTimer = setTimeout(async () => {
+    if (myGen !== scanGen || session !== cur) return;
+    if (!isCanvasBlack(cur.canvas, cur.ctx)) return;
+
+    if (target?.mode === 'back' && !usedFallback) {
+      const cams = await listCameras();
+      const altRear = sortedRearCameras(cams).filter((c) => c.id && c.id !== info.deviceId);
+      for (const alt of altRear) {
+        if (myGen !== scanGen) return;
+        try {
+          await stopScan(false);
+          const altStream = await acquireStream({ deviceId: { exact: alt.id } });
+          if (myGen !== scanGen) { altStream.getTracks().forEach((t) => t.stop()); return; }
+          const altMount = await mountStream(host, altStream, onCode);
+          if (!altMount || myGen !== scanGen) return;
+          attachEnd(altMount.cur, altMount.track);
+          await delay(900);
+          if (myGen === scanGen && session === altMount.cur && !isCanvasBlack(altMount.cur.canvas, altMount.cur.ctx)) {
+            onAutoSwitch?.({ ...altMount.info, usedFallback: false });
+            return;
+          }
+        } catch { /* coba lensa berikutnya */ }
+      }
+    }
+
+    if (myGen === scanGen && session) {
+      const active = session;
+      onBlackFrame?.({
+        width: active.video.videoWidth,
+        height: active.video.videoHeight,
+        label: active.track?.label || info.label,
+      });
+    }
+  }, 1300);
+
+  return { ...info, usedFallback };
 }
 
 export async function setTorch(_elId, on) {
@@ -375,12 +414,12 @@ export async function scanImageFile(file) {
   }
 }
 
-export async function stopScan() {
+export async function stopScan(bumpGen = true) {
+  if (bumpGen) ++scanGen;
   const cur = session;
   if (!cur) return;
   session = null;
   cur.stopLoop?.();
-  if (cur.timer) clearTimeout(cur.timer);
   if (cur.blackTimer) clearTimeout(cur.blackTimer);
   try {
     cur.stream.getTracks().forEach((t) => t.stop());
@@ -388,6 +427,7 @@ export async function stopScan() {
   try {
     cur.video.srcObject = null;
     cur.video.remove();
+    cur.canvas.remove();
   } catch { /* abaikan */ }
 }
 
