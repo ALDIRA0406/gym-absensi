@@ -602,11 +602,14 @@ function viewCheckin() {
         <div class="big" style="font-size:1.8rem">TERSIMPAN OFFLINE</div>
         <p>Koneksi internet terputus sementara. Scan (<b>${esc(res.raw ?? '')}</b>) masuk antrean perangkat ini (${res.queueCount} menunggu) dan akan dikirim otomatis ke database online saat tersambung kembali.</p>`;
     } else {
+      const curSet = getDb().settings;
+      const isClosed = res.code === 'closed' || res.reason === 'Di luar jam operasional';
       resultEl.className = 'result denied';
       resultEl.innerHTML = `
         <div class="big">DITOLAK</div>
         ${m ? `<div class="who">${avatar(m)}<div><h2>${esc(m.name)}</h2><span>${esc(m.code)}</span></div></div>` : ''}
         <p style="font-size:1.25rem;font-weight:600">${esc(res.reason)}</p>
+        ${isClosed ? `<p class="muted">Jam buka aktif saat ini: <b>${esc(curSet.openTime)} – ${esc(curSet.closeTime)}</b> WIB (ubah di Pengaturan bila perlu).</p>` : ''}
         ${m ? `<dl><dt>Paket</dt><dd>${esc(planLabel(m))}</dd><dt>Berlaku sampai</dt><dd>${esc(expiryText(m, now))}</dd></dl>` : `<p>Kode terbaca: <b>${esc(res.raw ?? '')}</b>. Pastikan memakai kartu member yang benar.</p>`}
         <p>Penolakan ini tercatat di riwayat. Arahkan member ke resepsionis.</p>`;
     }
@@ -1520,6 +1523,20 @@ function renderSyncDetail() {
   }`;
 }
 
+function timeOptionsHtml(cur) {
+  const times = [];
+  for (let h = 0; h < 24; h++) {
+    times.push(`${pad(h)}:00`, `${pad(h)}:30`);
+  }
+  times.push('23:59');
+  if (cur && /^\d{2}:\d{2}$/.test(cur) && !times.includes(cur)) {
+    times.push(cur);
+    times.sort();
+  }
+  const tag = (v) => (v === '00:00' ? ' (Tengah malam)' : v === '12:00' ? ' (Siang)' : v === '23:59' ? ' (Akhir malam)' : '');
+  return times.map((v) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${v}${tag(v)}</option>`).join('');
+}
+
 function viewSettings() {
   const d = getDb();
   const s = d.settings;
@@ -1583,11 +1600,17 @@ function viewSettings() {
           ${online
             ? `<label class="field">Petugas aktif<input type="text" value="${esc(`${user?.name ?? s.staffName} (${user?.role === 'owner' ? 'Owner' : 'Staf'})`)}" readonly disabled><span class="hint">Otomatis mengikuti akun yang sedang masuk.</span></label>`
             : `<label class="field">Nama petugas<input name="staffName" type="text" required value="${esc(s.staffName)}"><span class="hint">Tercatat di setiap sesi dan audit log.</span></label>`}
-          <label class="field">Jam buka<input name="openTime" type="time" required value="${s.openTime}"></label>
-          <label class="field">Jam tutup<input name="closeTime" type="time" required value="${s.closeTime}"><span class="hint">Sesi yang lupa keluar ditutup otomatis pada jam ini.</span></label>
+          <label class="field">Jam buka (format 24 jam)<select name="openTime">${timeOptionsHtml(s.openTime)}</select></label>
+          <label class="field">Jam tutup (format 24 jam)<select name="closeTime">${timeOptionsHtml(s.closeTime)}</select><span class="hint">Contoh: 00:00 = tengah malam, 12:00 = siang. Sesi yang lupa keluar ditutup otomatis pada jam ini.</span></label>
           <label class="field">Kapasitas maksimal<input name="capacity" type="number" min="1" required value="${s.capacity}"></label>
           <label class="field">Jeda anti-dobel scan (detik)<input name="debounceSec" type="number" min="0" max="600" required value="${s.debounceSec}"><span class="hint">Scan ulang oleh member yang sama dalam jeda ini tidak dicatat.</span></label>
           <label class="field">Batas lupa keluar (jam)<input name="forgetHours" type="number" min="1" max="24" required value="${s.forgetHours}"><span class="hint">Dipakai menandai sesi yang kelamaan di halaman "Sedang di dalam".</span></label>
+        </div>
+        <div class="row" style="gap:8px">
+          <span class="muted" style="font-size:.88rem">Pilih cepat:</span>
+          <button class="btn small" type="button" data-hours="06:00,22:00">06:00 – 22:00</button>
+          <button class="btn small" type="button" data-hours="06:00,00:00">06:00 – 00:00 (Tengah malam)</button>
+          <button class="btn small" type="button" data-hours="00:00,23:59">Buka 24 Jam</button>
         </div>
         <div><button class="btn primary" type="submit">Simpan</button></div>
       </div></form>
@@ -1675,6 +1698,14 @@ function viewSettings() {
     renderAudit();
   };
 
+  $('#f-gym').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-hours]');
+    if (!btn) return;
+    const [o, c] = btn.dataset.hours.split(',');
+    $('#f-gym [name=openTime]').value = o;
+    $('#f-gym [name=closeTime]').value = c;
+  });
+
   $('#f-gym').addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
@@ -1688,7 +1719,6 @@ function viewSettings() {
       debounceSec: Number(fd.get('debounceSec')),
       forgetHours: Number(fd.get('forgetHours')),
     };
-    if (next.closeTime <= next.openTime) { toast('Jam tutup harus setelah jam buka.'); return; }
     btn.disabled = true; btn.textContent = 'Menyimpan...';
     try {
       if (online) {

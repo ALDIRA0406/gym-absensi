@@ -87,6 +87,17 @@ function logDenied(raw, member, reasonCode, door, now) {
   return row;
 }
 
+export function isWithinOpenHours(mins, openTime, closeTime) {
+  const openMin = toMinutes(openTime);
+  const closeMin = toMinutes(closeTime);
+  if (openMin === closeMin) return true;
+  if (openMin < closeMin) {
+    if (closeMin === 1439) return mins >= openMin;
+    return mins >= openMin && mins < closeMin;
+  }
+  return mins >= openMin || mins < closeMin;
+}
+
 /**
  * Proses satu scan.
  * @returns {{type:'in'|'out'|'denied'|'ignored', member?, session?, reason?, daysLeft?, warn?, durationMs?, visitNo?, lastType?, retrySec?}}
@@ -139,7 +150,7 @@ export function processScan(raw, { door = 'Kamera HP', now = new Date(), allowNa
   const state = membershipState(member, now);
   if (!state.ok) return deny(state.code);
   const mins = now.getHours() * 60 + now.getMinutes();
-  if (mins < toMinutes(s.openTime) || mins >= toMinutes(s.closeTime)) return deny('closed');
+  if (!isWithinOpenHours(mins, s.openTime, s.closeTime)) return deny('closed');
   if (openSessions().length >= s.capacity) return deny('full');
 
   const session = {
@@ -164,18 +175,39 @@ export function processScan(raw, { door = 'Kamera HP', now = new Date(), allowNa
 export function autoCloseStale(now = new Date()) {
   const d = getDb();
   const s = d.settings;
+  const openMin = toMinutes(s.openTime);
+  const closeMin = toMinutes(s.closeTime);
+  const is24h = openMin === closeMin || (openMin === 0 && closeMin === 1439);
   let n = 0;
   for (const ses of d.sessions) {
     if (ses.out) continue;
     const inAt = new Date(ses.in);
-    const closeAt = atTime(inAt, s.closeTime);
     let outAt = null;
-    if (inAt < closeAt) {
-      if (now >= closeAt) outAt = closeAt;
-    } else {
-      // Masuk setelah jam tutup (misal koreksi): batasi dengan batas lupa-keluar.
+    if (is24h) {
       const limit = new Date(inAt.getTime() + s.forgetHours * 3600 * 1000);
       if (now >= limit) outAt = limit;
+    } else if (openMin < closeMin) {
+      const closeAt = atTime(inAt, s.closeTime);
+      if (inAt < closeAt) {
+        if (now >= closeAt) outAt = closeAt;
+      } else {
+        // Masuk setelah jam tutup (misal koreksi): batasi dengan batas lupa-keluar.
+        const limit = new Date(inAt.getTime() + s.forgetHours * 3600 * 1000);
+        if (now >= limit) outAt = limit;
+      }
+    } else {
+      // Jam tutup lewat tengah malam (misal 06:00 s.d. 00:00 atau 02:00)
+      const openToday = atTime(inAt, s.openTime);
+      const closeToday = atTime(inAt, s.closeTime);
+      if (inAt >= openToday) {
+        const closeNext = atTime(new Date(inAt.getFullYear(), inAt.getMonth(), inAt.getDate() + 1), s.closeTime);
+        if (now >= closeNext) outAt = closeNext;
+      } else if (inAt < closeToday) {
+        if (now >= closeToday) outAt = closeToday;
+      } else {
+        const limit = new Date(inAt.getTime() + s.forgetHours * 3600 * 1000);
+        if (now >= limit) outAt = limit;
+      }
     }
     if (outAt) {
       ses.out = outAt.toISOString();

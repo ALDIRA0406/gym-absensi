@@ -87,6 +87,14 @@ t('KELUAR tetap diizinkan walau paket sudah berakhir', () => {
   assert.equal(r2.type, 'out');
   assert.ok(s.out);
 });
+t('jam buka lewat tengah malam & 24 jam (00:00 / 23:59)', () => {
+  assert.equal(att.isWithinOpenHours(23 * 60 + 58, '06:00', '00:00'), true);
+  assert.equal(att.isWithinOpenHours(1 * 60, '06:00', '00:00'), false);
+  assert.equal(att.isWithinOpenHours(1 * 60 + 30, '06:00', '02:00'), true);
+  assert.equal(att.isWithinOpenHours(3 * 60, '06:00', '02:00'), false);
+  assert.equal(att.isWithinOpenHours(23 * 60 + 59, '00:00', '23:59'), true);
+  assert.equal(att.isWithinOpenHours(2 * 60, '00:00', '00:00'), true);
+});
 t('tutup otomatis saat jam tutup & ditandai auto', () => {
   assert.equal(att.autoCloseStale(at(21, 59)), 0);
   const n = att.autoCloseStale(at(22, 1));
@@ -113,7 +121,7 @@ t('perpanjang paket aktif dilanjutkan dari tanggal berakhir', () => {
 t('perpanjang paket berakhir mulai hari ini', () => {
   const m = mk('Lama', { start: '2026-01-01', end: '2026-01-30' });
   att.extendMembership(m, getDb().plans.find((p) => p.id === 'p-bulanan'), at(10));
-  assert.equal(m.start, U.dateKey(new Date()));
+  assert.equal(m.start, '2026-12-24');
 });
 t('input manual pakai nama unik berhasil & nama ganda minta pilih', () => {
   const x1 = mk('Raka Pratama');

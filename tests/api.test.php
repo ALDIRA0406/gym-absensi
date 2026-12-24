@@ -68,6 +68,18 @@ try {
 }
 ok('setup owner kedua ditolak', $deniedSecondOwner);
 
+$stMid = call_api('POST', 'settings_save', [
+  'gymName' => 'Vano Gym Resmi',
+  'openTime' => '06:00',
+  'closeTime' => '00:00',
+  'capacity' => 50,
+  'debounceSec' => 0,
+  'forgetHours' => 4,
+]);
+ok('simpan pengaturan jam tutup 00:00 (tengah malam) berhasil', $stMid['data']['settings']['closeTime'] === '00:00');
+ok('scan pukul 23:58 diterima saat jam tutup 00:00', is_within_open_hours(23 * 60 + 58, '06:00', '00:00') === true);
+ok('scan pukul 01:00 ditolak saat jam tutup 00:00', is_within_open_hours(60, '06:00', '00:00') === false);
+
 // 3. Pengaturan jam buka full 00:00-23:59 agar tes scan jalan kapan saja
 $stSet = call_api('POST', 'settings_save', [
   'gymName' => 'Vano Gym Resmi',

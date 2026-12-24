@@ -426,7 +426,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $capacity = (int)($body['capacity'] ?? 0);
     $debounceSec = (int)($body['debounceSec'] ?? -1);
     $forgetHours = (int)($body['forgetHours'] ?? 0);
-    if ($gymName === '' || !preg_match('/^\d{2}:\d{2}$/', $openTime) || !preg_match('/^\d{2}:\d{2}$/', $closeTime) || $closeTime <= $openTime) {
+    if ($gymName === '' || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $openTime) || !preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $closeTime)) {
       throw new HttpException(400, 'Jam buka/tutup atau nama gym tidak valid.');
     }
     if ($capacity < 1 || $debounceSec < 0 || $debounceSec > 600 || $forgetHours < 1 || $forgetHours > 24) {

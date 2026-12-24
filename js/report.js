@@ -106,7 +106,7 @@ export function distribution(kind, range, sessions) {
     const { openTime, closeTime } = getDb().settings;
     const o = Number(openTime.split(':')[0]);
     const c = Number(closeTime.split(':')[0]);
-    return items.filter((it, h) => (h >= o && h <= c) || it.count > 0);
+    return items.filter((it, h) => (o === c ? true : o < c ? (h >= o && h <= c) : (h >= o || h <= c)) || it.count > 0);
   }
   if (kind === 'week' || kind === 'month') {
     const days = Math.round((range.to - range.from) / 86400000);

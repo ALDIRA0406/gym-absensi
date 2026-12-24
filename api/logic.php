@@ -70,13 +70,31 @@ function get_settings(PDO $pdo): array {
   ];
 }
 
+function is_within_open_hours(int $curMins, string $openTime, string $closeTime): bool {
+  [$oh, $om] = array_map('intval', explode(':', $openTime));
+  [$ch, $cm] = array_map('intval', explode(':', $closeTime));
+  $openMin = $oh * 60 + $om;
+  $closeMin = $ch * 60 + $cm;
+  if ($openMin === $closeMin) return true; // Buka 24 jam penuh
+  if ($openMin < $closeMin) {
+    if ($closeMin === 1439) return $curMins >= $openMin; // Sampai 23:59:59
+    return $curMins >= $openMin && $curMins < $closeMin;
+  }
+  // Lewat tengah malam (mis. 06:00 s.d. 00:00 atau 02:00)
+  return $curMins >= $openMin || $curMins < $closeMin;
+}
+
 function auto_close_stale(PDO $pdo, ?int $nowTs = null): int {
   $nowTs ??= time();
   $s = get_settings($pdo);
   $open = $pdo->query('SELECT id, in_at FROM sessions WHERE out_at IS NULL')->fetchAll();
   if (!$open) return 0;
 
+  [$oh, $om] = array_map('intval', explode(':', $s['openTime']));
   [$ch, $cm] = array_map('intval', explode(':', $s['closeTime']));
+  $openMin = $oh * 60 + $om;
+  $closeMin = $ch * 60 + $cm;
+  $is24h = ($openMin === $closeMin) || ($openMin === 0 && $closeMin === 1439);
   $n = 0;
   $upd = $pdo->prepare("UPDATE sessions SET out_at = ?, out_type = 'auto' WHERE id = ? AND out_at IS NULL");
 
@@ -85,13 +103,31 @@ function auto_close_stale(PDO $pdo, ?int $nowTs = null): int {
     $dayY = (int)date('Y', $inTs);
     $dayM = (int)date('n', $inTs);
     $dayD = (int)date('j', $inTs);
-    $closeTs = mktime($ch, $cm, 0, $dayM, $dayD, $dayY);
     $outTs = null;
-    if ($inTs < $closeTs) {
-      if ($nowTs >= $closeTs) $outTs = $closeTs;
-    } else {
+    if ($is24h) {
       $limitTs = $inTs + $s['forgetHours'] * 3600;
       if ($nowTs >= $limitTs) $outTs = $limitTs;
+    } elseif ($openMin < $closeMin) {
+      $closeTs = mktime($ch, $cm, 0, $dayM, $dayD, $dayY);
+      if ($inTs < $closeTs) {
+        if ($nowTs >= $closeTs) $outTs = $closeTs;
+      } else {
+        $limitTs = $inTs + $s['forgetHours'] * 3600;
+        if ($nowTs >= $limitTs) $outTs = $limitTs;
+      }
+    } else {
+      // Tutup lewat tengah malam
+      $openTs = mktime($oh, $om, 0, $dayM, $dayD, $dayY);
+      $closeTodayTs = mktime($ch, $cm, 0, $dayM, $dayD, $dayY);
+      if ($inTs >= $openTs) {
+        $closeNextTs = mktime($ch, $cm, 0, $dayM, $dayD + 1, $dayY);
+        if ($nowTs >= $closeNextTs) $outTs = $closeNextTs;
+      } elseif ($inTs < $closeTodayTs) {
+        if ($nowTs >= $closeTodayTs) $outTs = $closeTodayTs;
+      } else {
+        $limitTs = $inTs + $s['forgetHours'] * 3600;
+        if ($nowTs >= $limitTs) $outTs = $limitTs;
+      }
     }
     if ($outTs !== null) {
       $upd->execute([date('c', $outTs), $ses['id']]);
@@ -223,9 +259,7 @@ function process_scan_server(PDO $pdo, string $raw, string $door, string $staffN
   if (!$state['ok']) return $deny($state['code']);
 
   $curMins = (int)date('G', $nowTs) * 60 + (int)date('i', $nowTs);
-  [$oh, $om] = array_map('intval', explode(':', $s['openTime']));
-  [$ch, $cm] = array_map('intval', explode(':', $s['closeTime']));
-  if ($curMins < ($oh * 60 + $om) || $curMins >= ($ch * 60 + $cm)) return $deny('closed');
+  if (!is_within_open_hours($curMins, $s['openTime'], $s['closeTime'])) return $deny('closed');
 
   $openCount = (int)$pdo->query('SELECT COUNT(*) FROM sessions WHERE out_at IS NULL')->fetchColumn();
   if ($openCount >= $s['capacity']) return $deny('full');
