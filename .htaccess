@@ -1,8 +1,13 @@
 Options -Indexes
 DirectoryIndex index.html
 
+<IfModule mod_expires.c>
+  ExpiresActive Off
+</IfModule>
+
 <IfModule mod_headers.c>
   <FilesMatch "\.(html|htm|js|mjs|css)$">
-    Header set Cache-Control "no-cache, must-revalidate"
+    Header unset Expires
+    Header set Cache-Control "no-cache, no-store, must-revalidate"
   </FilesMatch>
 </IfModule>
