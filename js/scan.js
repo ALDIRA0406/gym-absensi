@@ -1,27 +1,47 @@
-// Pemindai QR lewat kamera HP/tablet/laptop atau foto gambar (html5-qrcode).
+// Pemindai QR langsung lewat getUserMedia + <video> (kompatibel iPhone Safari/iOS, Android, laptop)
+// memakai BarcodeDetector native bila tersedia atau jsQR sebagai decoder universal.
 
-let libPromise = null;
-function loadLib() {
-  if (globalThis.Html5Qrcode) return Promise.resolve();
-  libPromise ??= new Promise((resolve, reject) => {
+let jsqrPromise = null;
+function loadJsQR() {
+  if (typeof globalThis.jsQR === 'function') return Promise.resolve(globalThis.jsQR);
+  jsqrPromise ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = 'vendor/html5-qrcode.min.js';
-    s.onload = () => resolve();
-    s.onerror = () => { libPromise = null; reject(new Error('Pustaka pemindai QR gagal dimuat.')); };
+    s.src = 'vendor/jsqr.min.js';
+    s.onload = () => resolve(globalThis.jsQR);
+    s.onerror = () => { jsqrPromise = null; reject(new Error('Pustaka pembaca QR gagal dimuat.')); };
     document.head.appendChild(s);
   });
-  return libPromise;
+  return jsqrPromise;
+}
+
+let barcodeDetectorPromise = null;
+function getBarcodeDetector() {
+  if (barcodeDetectorPromise) return barcodeDetectorPromise;
+  barcodeDetectorPromise = (async () => {
+    if (!('BarcodeDetector' in globalThis)) return null;
+    try {
+      const fmts = await globalThis.BarcodeDetector.getSupportedFormats?.();
+      if (Array.isArray(fmts) && !fmts.includes('qr_code')) return null;
+      return new globalThis.BarcodeDetector({ formats: ['qr_code'] });
+    } catch {
+      return null;
+    }
+  })();
+  return barcodeDetectorPromise;
 }
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-let inst = null;
+const REAR_RE = /back|rear|belakang|environment|traseira|arrière|trasera/i;
+const FRONT_RE = /front|user|depan|selfie|facetime/i;
+
+let session = null; // { stream, video, timer, track, hostId, stopCallback }
 
 export function cameraSupport() {
   if (!globalThis.isSecureContext) {
     return { ok: false, msg: 'Kamera hanya bisa dipakai lewat alamat HTTPS atau localhost. Buka situs ini dari alamat https:// (GitHub Pages) atau http://localhost.' };
   }
   if (!navigator.mediaDevices?.getUserMedia) {
-    return { ok: false, msg: 'Browser ini tidak mendukung akses kamera. Pakai Chrome, Edge, Safari, atau Firefox versi terbaru, atau pakai tombol Scan foto QR.' };
+    return { ok: false, msg: 'Browser ini tidak mendukung akses kamera langsung. Buka link ini di Safari atau Chrome HP, atau pakai tombol Scan foto QR.' };
   }
   return { ok: true };
 }
@@ -38,174 +58,258 @@ function isHardwareBusy(e) {
   return name === 'NotReadableError' || name === 'AbortError' || /NotReadableError|TrackStartError|in use|could not start/i.test(msg);
 }
 
+function isConstraintError(e) {
+  const name = e?.name || '';
+  const msg = String(e?.message || e || '');
+  return name === 'OverconstrainedError' || name === 'NotFoundError' || /OverconstrainedError|NotFoundError|constraint|not found|requested device/i.test(msg);
+}
+
 export function explainCameraError(e) {
   const name = e?.name || '';
   const msg = String(e?.message || e || '');
   if (isPermissionDenied(e)) {
-    return 'Izin kamera ditolak/dibatalkan. Ketuk ikon gembok di address bar, izinkan Kamera untuk situs ini, lalu tekan Nyalakan kamera lagi.';
+    return 'Izin kamera ditolak/dibatalkan. Di iPhone Safari: ketuk tombol "AA" atau ikon gembok di address bar -> Pengaturan Situs Web -> Kamera -> Izinkan, lalu coba lagi.';
   }
   if (name === 'NotFoundError' || /NotFoundError|no camera|not found|requested device/i.test(msg)) {
-    return 'Kamera yang diminta tidak ditemukan di perangkat ini. Coba ganti kamera atau pakai tombol Scan foto QR.';
+    return 'Kamera tidak ditemukan di perangkat ini. Anda tetap bisa memakai Scan foto QR atau input kode manual.';
   }
   if (isHardwareBusy(e)) {
     return 'Kamera sedang dipakai aplikasi lain atau masih dalam proses pindah lensa. Tunggu 1 detik lalu tekan Nyalakan kamera lagi.';
   }
   if (name === 'OverconstrainedError' || /OverconstrainedError|constraint/i.test(msg)) {
-    return 'Kamera belakang/lensa yang dipilih tidak didukung perangkat ini. Coba pilih lensa lain atau ganti ke kamera depan.';
+    return 'Kamera/lensa yang dipilih tidak didukung perangkat ini. Coba ganti ke kamera depan atau pilih lensa lain.';
   }
   if (/not supported|secure context|insecure/i.test(msg)) {
-    return 'Browser ini tidak mendukung streaming kamera di halaman ini. Buka di Chrome/Safari HP lewat HTTPS, atau pakai Scan foto QR.';
+    return 'Browser ini tidak mendukung kamera di halaman ini. Buka lewat Safari/Chrome HP, atau pakai Scan foto QR.';
   }
-  return `Kamera tidak bisa dinyalakan: ${msg || 'penyebab tidak diketahui'}.`;
+  return `Kamera tidak bisa dinyalakan (${name || 'Error'}): ${msg || 'penyebab tidak diketahui'}.`;
 }
 
 export async function listCameras() {
-  await loadLib();
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
   try {
-    return await globalThis.Html5Qrcode.getCameras();
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all
+      .filter((d) => d.kind === 'videoinput')
+      .map((d, i) => ({ id: d.deviceId, label: d.label || `Kamera ${i + 1}` }));
   } catch {
     return [];
   }
 }
 
-function waitVideoPlaying(elId, timeoutMs = 1200) {
-  const v = document.getElementById(elId)?.querySelector('video');
-  if (!v || (!v.paused && v.readyState >= 2)) return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => { clearTimeout(t); v.removeEventListener('playing', done); resolve(); };
-    const t = setTimeout(done, timeoutMs);
-    v.addEventListener('playing', done, { once: true });
-  });
+function getActiveTrack() {
+  return session?.track ?? null;
 }
 
-function getActiveTrack(elId) {
-  const v = document.getElementById(elId)?.querySelector('video');
-  return v?.srcObject?.getVideoTracks?.()[0] ?? null;
-}
-
-function activeTrackInfo(elId) {
-  const track = getActiveTrack(elId);
-  if (!track) return { deviceId: null, label: '', facingMode: null, hasTorch: false };
-  const settings = track.getSettings?.() ?? {};
-  const caps = track.getCapabilities?.() ?? {};
-  if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
-    track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
-  }
-  return {
-    deviceId: settings.deviceId ?? null,
-    label: track.label || '',
-    facingMode: settings.facingMode ?? null,
-    hasTorch: !!caps.torch,
-  };
-}
-
-async function tryStartOnce(elId, source, onCode, withHd = true) {
-  const { Html5Qrcode, Html5QrcodeSupportedFormats } = globalThis;
-  const constraint = typeof source === 'string' ? { deviceId: { exact: source } } : source;
-  const qr = new Html5Qrcode(elId, {
-    verbose: false,
-    formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
-    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-  });
-  inst = qr;
+async function acquireStream(videoConstraint) {
   try {
-    const cfg = withHd
-      ? { fps: 15, videoConstraints: { ...constraint, width: { ideal: 1280 } } }
-      : { fps: 15 };
-    await qr.start(source, cfg, (text) => onCode(text), () => {});
-    await waitVideoPlaying(elId);
-    return activeTrackInfo(elId);
-  } catch (err) {
-    if (inst === qr) inst = null;
-    try {
-      if (qr.isScanning) await qr.stop();
-      qr.clear();
-    } catch { /* abaikan */ }
-    throw err;
-  }
-}
-
-async function runWithRetry(elId, source, onCode) {
-  try {
-    return await tryStartOnce(elId, source, onCode, true);
+    return await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraint });
   } catch (err) {
     if (isPermissionDenied(err)) throw err;
     if (isHardwareBusy(err)) {
-      await delay(450);
-      return await tryStartOnce(elId, source, onCode, true);
-    }
-    if (/OverconstrainedError|constraint/i.test(String(err?.name || err || ''))) {
-      return await tryStartOnce(elId, source, onCode, false);
+      await delay(380);
+      return await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraint });
     }
     throw err;
   }
 }
 
-const REAR_RE = /back|rear|belakang|environment|traseira|arrière|trasera/i;
-const FRONT_RE = /front|user|depan|selfie|facetime/i;
-
-/**
- * Nyalakan pemindai QR.
- * target: { mode: 'back' | 'front' | 'device', deviceId?: string }
- */
-export async function startScan(elId, onCode, target = { mode: 'back' }) {
-  await loadLib();
-  const wasActive = isScanning();
-  await stopScan();
-  // Di Android/iOS, pelepasan kamera sebelumnya butuh jeda singkat sebelum membuka kamera lain.
-  if (wasActive) await delay(320);
-
+async function openPreferredStream(target) {
   if (target?.mode === 'device' && target.deviceId) {
-    return await runWithRetry(elId, { deviceId: { exact: target.deviceId } }, onCode);
+    try {
+      return { stream: await acquireStream({ deviceId: { exact: target.deviceId }, width: { ideal: 1280 } }), usedFallback: false };
+    } catch (err) {
+      if (isConstraintError(err)) {
+        return { stream: await acquireStream({ deviceId: { exact: target.deviceId } }), usedFallback: false };
+      }
+      throw err;
+    }
   }
 
   if (target?.mode === 'front') {
     try {
-      return await runWithRetry(elId, { facingMode: { exact: 'user' } }, onCode);
+      return { stream: await acquireStream({ facingMode: { exact: 'user' }, width: { ideal: 1280 } }), usedFallback: false };
     } catch (err) {
       if (isPermissionDenied(err)) throw err;
-      const cams = await listCameras();
-      const front = cams.filter((c) => FRONT_RE.test(c.label));
-      for (const c of front) {
-        try { return await runWithRetry(elId, c.id, onCode); } catch { /* lanjut */ }
-      }
       try {
-        return await runWithRetry(elId, { facingMode: 'user' }, onCode);
-      } catch {
-        if (cams.length) return await runWithRetry(elId, cams[0].id, onCode);
-        throw err;
+        return { stream: await acquireStream({ facingMode: { exact: 'user' } }), usedFallback: false };
+      } catch (e2) {
+        if (isPermissionDenied(e2)) throw e2;
+        const cams = await listCameras();
+        const front = cams.filter((c) => FRONT_RE.test(c.label));
+        for (const c of front) {
+          try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
+        }
+        try {
+          return { stream: await acquireStream({ facingMode: 'user' }), usedFallback: false };
+        } catch {
+          if (cams.length) return { stream: await acquireStream({ deviceId: { exact: cams[0].id } }), usedFallback: false };
+          throw err;
+        }
       }
     }
   }
 
-  // Default: KAMERA BELAKANG (prioritaskan belakang sebelum fallback ke kamera lain).
+  // Default: KAMERA BELAKANG. Panggil getUserMedia langsung saat tap pertama (penting untuk iOS Safari).
   try {
-    return await runWithRetry(elId, { facingMode: { exact: 'environment' } }, onCode);
+    return { stream: await acquireStream({ facingMode: { exact: 'environment' }, width: { ideal: 1280 } }), usedFallback: false };
   } catch (err) {
     if (isPermissionDenied(err)) throw err;
-    const cams = await listCameras();
-    // Di Android, kamera utama belakang berlabel back/rear/environment.
-    const rear = cams.filter((c) => REAR_RE.test(c.label));
-    for (const c of rear) {
-      try { return await runWithRetry(elId, c.id, onCode); } catch { /* coba lensa belakang lain */ }
-    }
     try {
-      const info = await runWithRetry(elId, { facingMode: 'environment' }, onCode);
-      return info.facingMode === 'user' ? { ...info, usedFallback: true } : info;
-    } catch { /* lanjut cek kamera lain jika memang tidak ada kamera belakang */ }
-    for (const c of cams) {
-      if (rear.includes(c)) continue;
+      return { stream: await acquireStream({ facingMode: { exact: 'environment' } }), usedFallback: false };
+    } catch (e2) {
+      if (isPermissionDenied(e2)) throw e2;
+      const cams = await listCameras();
+      const rear = cams.filter((c) => REAR_RE.test(c.label));
+      for (const c of rear) {
+        try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
+      }
       try {
-        const info = await runWithRetry(elId, c.id, onCode);
-        return { ...info, usedFallback: true };
-      } catch { /* lanjut */ }
+        const stream = await acquireStream({ facingMode: 'environment' });
+        const fm = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+        return { stream, usedFallback: fm === 'user' };
+      } catch { /* perangkat mungkin tidak punya kamera belakang, mis. laptop */ }
+      for (const c of cams) {
+        if (rear.includes(c) || !c.id) continue;
+        try {
+          return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: true };
+        } catch { /* lanjut */ }
+      }
+      if (!cams.length) throw err;
+      return { stream: await acquireStream(true), usedFallback: true };
     }
-    throw err;
   }
 }
 
-export async function setTorch(elId, on) {
-  const track = getActiveTrack(elId);
+function waitVideoReady(video, timeoutMs = 2000) {
+  if (video.readyState >= 2 && video.videoWidth > 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(t);
+      video.removeEventListener('loadeddata', done);
+      video.removeEventListener('playing', done);
+      resolve();
+    };
+    const t = setTimeout(done, timeoutMs);
+    video.addEventListener('loadeddata', done, { once: true });
+    video.addEventListener('playing', done, { once: true });
+  });
+}
+
+function startDecodeLoop(video, onCode) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let busy = false;
+  let stopped = false;
+
+  const tick = async () => {
+    if (stopped || !session || session.video !== video) return;
+    if (!busy && !video.paused && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      busy = true;
+      try {
+        const detector = await getBarcodeDetector();
+        if (detector) {
+          const hits = await detector.detect(video);
+          const hit = hits.find((h) => h.rawValue);
+          if (hit) onCode(hit.rawValue);
+        } else {
+          const decode = await loadJsQR();
+          const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+          const w = Math.max(1, Math.round(video.videoWidth * scale));
+          const h = Math.max(1, Math.round(video.videoHeight * scale));
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+          }
+          ctx.drawImage(video, 0, 0, w, h);
+          const img = ctx.getImageData(0, 0, w, h);
+          const res = decode(img.data, w, h, { inversionAttempts: 'attemptBoth' });
+          if (res?.data) onCode(res.data);
+        }
+      } catch {
+        /* abaikan error decode satu frame */
+      } finally {
+        busy = false;
+      }
+    }
+    if (!stopped && session && session.video === video) {
+      session.timer = setTimeout(tick, 110);
+    }
+  };
+  session.timer = setTimeout(tick, 100);
+  return () => { stopped = true; };
+}
+
+/**
+ * Nyalakan kamera dan mulai membaca QR.
+ * target: { mode: 'back' | 'front' | 'device', deviceId?: string }
+ */
+export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded = null) {
+  const host = document.getElementById(elId);
+  if (!host) throw new Error('Area kamera tidak ditemukan.');
+  await stopScan();
+
+  const { stream, usedFallback } = await openPreferredStream(target);
+  const track = stream.getVideoTracks()[0] ?? null;
+
+  const video = document.createElement('video');
+  // Atribut eksplisit sebelum srcObject agar autoplay di Safari iOS selalu berjalan.
+  video.setAttribute('playsinline', '');
+  video.setAttribute('autoplay', '');
+  video.setAttribute('muted', '');
+  video.playsInline = true;
+  video.autoplay = true;
+  video.muted = true;
+  video.srcObject = stream;
+  host.replaceChildren(video);
+
+  const cur = { stream, video, track, timer: null, hostId: elId, stopLoop: null };
+  session = cur;
+
+  try {
+    await video.play();
+    await waitVideoReady(video);
+  } catch (err) {
+    if (session === cur) await stopScan();
+    throw err;
+  }
+  if (session !== cur) {
+    stream.getTracks().forEach((t) => t.stop());
+    return null;
+  }
+
+  // Mulai muat jsQR & detector di latar belakang jika belum termuat
+  getBarcodeDetector();
+  loadJsQR().catch(() => {});
+
+  const settings = track?.getSettings?.() ?? {};
+  const caps = track?.getCapabilities?.() ?? {};
+  if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+    track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  }
+
+  if (track) {
+    track.addEventListener('ended', () => {
+      if (session === cur) {
+        stopScan();
+        onEnded?.('Kamera berhenti (layar terkunci atau pindah aplikasi). Ketuk Nyalakan kamera untuk lanjut.');
+      }
+    }, { once: true });
+  }
+
+  cur.stopLoop = startDecodeLoop(video, onCode);
+
+  return {
+    deviceId: settings.deviceId ?? null,
+    label: track?.label || '',
+    facingMode: settings.facingMode ?? null,
+    hasTorch: !!caps.torch,
+    usedFallback,
+  };
+}
+
+export async function setTorch(_elId, on) {
+  const track = getActiveTrack();
   if (!track) return false;
   try {
     await track.applyConstraints({ advanced: [{ torch: !!on }] });
@@ -215,41 +319,62 @@ export async function setTorch(elId, on) {
   }
 }
 
-/** Pindai QR dari file gambar/foto (aman dipakai meski kamera live tidak tersedia). */
+/** Pindai QR dari file foto/gambar (aman di iPhone, Android, maupun PC tanpa kamera). */
 export async function scanImageFile(file) {
-  await loadLib();
   if (isScanning()) await stopScan();
-  const { Html5Qrcode, Html5QrcodeSupportedFormats } = globalThis;
-  const hostId = 'qr-file-tmp';
-  let host = document.getElementById(hostId);
-  if (!host) {
-    host = document.createElement('div');
-    host.id = hostId;
-    host.hidden = true;
-    document.body.appendChild(host);
-  }
-  const scanner = new Html5Qrcode(hostId, {
-    verbose: false,
-    formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
-    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-  });
+  const [detector, decode] = await Promise.all([getBarcodeDetector(), loadJsQR()]);
+
+  const imgUrl = URL.createObjectURL(file);
   try {
-    return await scanner.scanFile(file, false);
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Gambar tidak dapat dibuka.'));
+      i.src = imgUrl;
+    });
+
+    // Kecilkan foto kamera 12MP iPhone agar muat memori canvas iOS & terbaca cepat.
+    const maxDim = 1200;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+    const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+    const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+
+    if (detector) {
+      try {
+        const hits = await detector.detect(canvas);
+        const hit = hits.find((x) => x.rawValue);
+        if (hit) return hit.rawValue;
+      } catch { /* fallback ke jsQR */ }
+    }
+
+    const data = ctx.getImageData(0, 0, w, h);
+    const res = decode(data.data, w, h, { inversionAttempts: 'attemptBoth' });
+    if (res?.data) return res.data;
+    throw new Error('QR tidak ditemukan pada gambar.');
   } finally {
-    try { scanner.clear(); } catch { /* abaikan */ }
+    URL.revokeObjectURL(imgUrl);
   }
 }
 
 export async function stopScan() {
-  if (!inst) return;
-  const i = inst;
-  inst = null;
+  const cur = session;
+  if (!cur) return;
+  session = null;
+  cur.stopLoop?.();
+  if (cur.timer) clearTimeout(cur.timer);
   try {
-    if (i.isScanning) await i.stop();
-    i.clear();
-  } catch {
-    /* sudah berhenti */
-  }
+    cur.stream.getTracks().forEach((t) => t.stop());
+  } catch { /* abaikan */ }
+  try {
+    cur.video.srcObject = null;
+    cur.video.remove();
+  } catch { /* abaikan */ }
 }
 
-export const isScanning = () => !!inst;
+export const isScanning = () => !!session;

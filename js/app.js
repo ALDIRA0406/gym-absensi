@@ -337,7 +337,11 @@ function viewCheckin() {
     torchOn = false;
     try {
       readerEl.innerHTML = '';
-      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), target);
+      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), target, (msg) => {
+        stopUi();
+        camMsg.textContent = msg;
+      });
+      if (!info) return;
       if (target.mode === 'back' || target.mode === 'front') {
         camMode = info.usedFallback && target.mode === 'back' ? 'front' : target.mode;
         saveCamMode(camMode);
