@@ -171,7 +171,7 @@ tr.row-link:hover td { background: var(--surface-2); }
 .checkin > * { min-width: 0; }
 .scanner { padding: 0; overflow: hidden; }
 #reader { position: relative; width: 100%; min-height: 260px; background: #111; color: #ddd; overflow: hidden; }
-#reader video { width: 100% !important; height: auto !important; display: block; }
+#reader video { width: 100%; height: auto; min-height: 260px; max-height: 62vh; display: block; background: #000; transform: translateZ(0); }
 .reader-idle { min-height: 260px; display: grid; place-items: center; text-align: center; padding: 24px; }
 .reader-idle > span { max-width: 34ch; line-height: 1.45; }
 .scan-tools { padding: 14px 16px; display: grid; gap: 12px; border-top: 1px solid var(--line); }

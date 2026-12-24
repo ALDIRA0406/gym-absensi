@@ -116,68 +116,51 @@ async function acquireStream(videoConstraint) {
 
 async function openPreferredStream(target) {
   if (target?.mode === 'device' && target.deviceId) {
-    try {
-      return { stream: await acquireStream({ deviceId: { exact: target.deviceId }, width: { ideal: 1280 } }), usedFallback: false };
-    } catch (err) {
-      if (isConstraintError(err)) {
-        return { stream: await acquireStream({ deviceId: { exact: target.deviceId } }), usedFallback: false };
-      }
-      throw err;
-    }
+    return { stream: await acquireStream({ deviceId: { exact: target.deviceId } }), usedFallback: false };
   }
 
   if (target?.mode === 'front') {
     try {
-      return { stream: await acquireStream({ facingMode: { exact: 'user' }, width: { ideal: 1280 } }), usedFallback: false };
+      return { stream: await acquireStream({ facingMode: { exact: 'user' } }), usedFallback: false };
     } catch (err) {
       if (isPermissionDenied(err)) throw err;
+      const cams = await listCameras();
+      const front = cams.filter((c) => FRONT_RE.test(c.label));
+      for (const c of front) {
+        try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
+      }
       try {
-        return { stream: await acquireStream({ facingMode: { exact: 'user' } }), usedFallback: false };
-      } catch (e2) {
-        if (isPermissionDenied(e2)) throw e2;
-        const cams = await listCameras();
-        const front = cams.filter((c) => FRONT_RE.test(c.label));
-        for (const c of front) {
-          try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
-        }
-        try {
-          return { stream: await acquireStream({ facingMode: 'user' }), usedFallback: false };
-        } catch {
-          if (cams.length) return { stream: await acquireStream({ deviceId: { exact: cams[0].id } }), usedFallback: false };
-          throw err;
-        }
+        return { stream: await acquireStream({ facingMode: 'user' }), usedFallback: false };
+      } catch {
+        if (cams.length) return { stream: await acquireStream({ deviceId: { exact: cams[0].id } }), usedFallback: false };
+        throw err;
       }
     }
   }
 
-  // Default: KAMERA BELAKANG. Panggil getUserMedia langsung saat tap pertama (penting untuk iOS Safari).
+  // Default: KAMERA BELAKANG. Constraint sederhana agar paling kompatibel di Safari iOS & Android.
   try {
-    return { stream: await acquireStream({ facingMode: { exact: 'environment' }, width: { ideal: 1280 } }), usedFallback: false };
+    return { stream: await acquireStream({ facingMode: { exact: 'environment' } }), usedFallback: false };
   } catch (err) {
     if (isPermissionDenied(err)) throw err;
-    try {
-      return { stream: await acquireStream({ facingMode: { exact: 'environment' } }), usedFallback: false };
-    } catch (e2) {
-      if (isPermissionDenied(e2)) throw e2;
-      const cams = await listCameras();
-      const rear = cams.filter((c) => REAR_RE.test(c.label));
-      for (const c of rear) {
-        try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
-      }
-      try {
-        const stream = await acquireStream({ facingMode: 'environment' });
-        const fm = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
-        return { stream, usedFallback: fm === 'user' };
-      } catch { /* perangkat mungkin tidak punya kamera belakang, mis. laptop */ }
-      for (const c of cams) {
-        if (rear.includes(c) || !c.id) continue;
-        try {
-          return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: true };
-        } catch { /* lanjut */ }
-      }
-      if (!cams.length) throw err;
-      return { stream: await acquireStream(true), usedFallback: true };
+    const cams = await listCameras();
+    const rear = cams.filter((c) => REAR_RE.test(c.label));
+    for (const c of rear) {
+      try { return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: false }; } catch { /* lanjut */ }
     }
+    try {
+      const stream = await acquireStream({ facingMode: 'environment' });
+      const fm = stream.getVideoTracks()[0]?.getSettings?.().facingMode;
+      return { stream, usedFallback: fm === 'user' };
+    } catch { /* perangkat mungkin tidak punya kamera belakang, mis. laptop */ }
+    for (const c of cams) {
+      if (rear.includes(c) || !c.id) continue;
+      try {
+        return { stream: await acquireStream({ deviceId: { exact: c.id } }), usedFallback: true };
+      } catch { /* lanjut */ }
+    }
+    if (!cams.length) throw err;
+    return { stream: await acquireStream(true), usedFallback: true };
   }
 }
 
@@ -240,11 +223,29 @@ function startDecodeLoop(video, onCode) {
   return () => { stopped = true; };
 }
 
+function isVideoBlack(video) {
+  if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return true;
+  try {
+    const c = document.createElement('canvas');
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(video, 0, 0, 16, 16);
+    const d = ctx.getImageData(0, 0, 16, 16).data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] > 4 || d[i + 1] > 4 || d[i + 2] > 4) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Nyalakan kamera dan mulai membaca QR.
  * target: { mode: 'back' | 'front' | 'device', deviceId?: string }
  */
-export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded = null) {
+export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded = null, onBlackFrame = null) {
   const host = document.getElementById(elId);
   if (!host) throw new Error('Area kamera tidak ditemukan.');
   await stopScan();
@@ -253,7 +254,8 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
   const track = stream.getVideoTracks()[0] ?? null;
 
   const video = document.createElement('video');
-  // Atribut eksplisit sebelum srcObject agar autoplay di Safari iOS selalu berjalan.
+  // Pasang elemen ke DOM terlebih dahulu agar iOS WebKit tidak membekukan render video.
+  host.replaceChildren(video);
   video.setAttribute('playsinline', '');
   video.setAttribute('autoplay', '');
   video.setAttribute('muted', '');
@@ -261,9 +263,8 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
   video.autoplay = true;
   video.muted = true;
   video.srcObject = stream;
-  host.replaceChildren(video);
 
-  const cur = { stream, video, track, timer: null, hostId: elId, stopLoop: null };
+  const cur = { stream, video, track, timer: null, blackTimer: null, hostId: elId, stopLoop: null };
   session = cur;
 
   try {
@@ -276,6 +277,10 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
   if (session !== cur) {
     stream.getTracks().forEach((t) => t.stop());
     return null;
+  }
+
+  if (video.videoWidth > 0 && video.videoHeight > 0) {
+    video.style.aspectRatio = `${video.videoWidth} / ${video.videoHeight}`;
   }
 
   // Mulai muat jsQR & detector di latar belakang jika belum termuat
@@ -295,6 +300,14 @@ export async function startScan(elId, onCode, target = { mode: 'back' }, onEnded
         onEnded?.('Kamera berhenti (layar terkunci atau pindah aplikasi). Ketuk Nyalakan kamera untuk lanjut.');
       }
     }, { once: true });
+  }
+
+  if (onBlackFrame) {
+    cur.blackTimer = setTimeout(() => {
+      if (session === cur && isVideoBlack(video)) {
+        onBlackFrame({ width: video.videoWidth, height: video.videoHeight });
+      }
+    }, 1400);
   }
 
   cur.stopLoop = startDecodeLoop(video, onCode);
@@ -368,6 +381,7 @@ export async function stopScan() {
   session = null;
   cur.stopLoop?.();
   if (cur.timer) clearTimeout(cur.timer);
+  if (cur.blackTimer) clearTimeout(cur.blackTimer);
   try {
     cur.stream.getTracks().forEach((t) => t.stop());
   } catch { /* abaikan */ }

@@ -174,6 +174,13 @@ function viewCheckin() {
             <select id="cam-select" aria-label="Pilih lensa kamera" hidden></select>
           </div>
           <p class="muted" id="cam-msg" aria-live="polite"></p>
+          <div class="notice warn" id="cam-black-help" hidden>
+            <b>Kamera terbuka tetapi gambar hitam.</b> Di iPhone, ini biasa terjadi jika link dibuka langsung dari <b>WhatsApp / Telegram / Instagram</b> (browser dalam aplikasi membatasi video kamera).
+            <div class="row" style="margin-top:8px">
+              <button class="btn small" id="copy-url-btn" type="button">Salin link untuk buka di Safari</button>
+              <label class="btn small primary" for="qr-file" style="cursor:pointer">Potret / pilih foto QR</label>
+            </div>
+          </div>
           <form class="manual" id="manual" autocomplete="off">
             <label class="sr-only" for="manual-code">Kode member atau nama</label>
             <input id="manual-code" type="text" list="member-list" placeholder="Ketik kode (GYM-0001) atau nama, atau scan dengan scanner USB" autocapitalize="characters" enterkeyhint="done">
@@ -307,6 +314,7 @@ function viewCheckin() {
   const torchBtn = $('#torch-btn');
   const camMsg = $('#cam-msg');
   const camSel = $('#cam-select');
+  const blackHelp = $('#cam-black-help');
   const CAM_MODE_KEY = 'gymabsensi.camMode';
   const loadCamMode = () => { try { return localStorage.getItem(CAM_MODE_KEY) === 'front' ? 'front' : 'back'; } catch { return 'back'; } };
   const saveCamMode = (m) => { try { localStorage.setItem(CAM_MODE_KEY, m); } catch { /* abaikan */ } };
@@ -321,6 +329,7 @@ function viewCheckin() {
   const stopUi = () => {
     camBtn.textContent = 'Nyalakan kamera';
     torchBtn.hidden = true;
+    blackHelp.hidden = true;
     torchOn = false;
     torchBtn.textContent = 'Lampu';
     readerEl.innerHTML = idleHtml;
@@ -334,13 +343,26 @@ function viewCheckin() {
     flipBtn.disabled = true;
     camSel.disabled = true;
     torchBtn.hidden = true;
+    blackHelp.hidden = true;
     torchOn = false;
     try {
       readerEl.innerHTML = '';
-      const info = await startScan('reader', (txt) => handle(txt, 'Kamera HP'), target, (msg) => {
-        stopUi();
-        camMsg.textContent = msg;
-      });
+      const info = await startScan(
+        'reader',
+        (txt) => {
+          blackHelp.hidden = true;
+          handle(txt, 'Kamera HP');
+        },
+        target,
+        (msg) => {
+          stopUi();
+          camMsg.textContent = msg;
+        },
+        ({ width, height }) => {
+          blackHelp.hidden = false;
+          camMsg.textContent = `Kamera terhubung (${width}×${height}) tetapi gambar masih hitam. Coba buka di aplikasi Safari atau pakai Scan foto QR.`;
+        }
+      );
       if (!info) return;
       if (target.mode === 'back' || target.mode === 'front') {
         camMode = info.usedFallback && target.mode === 'back' ? 'front' : target.mode;
@@ -396,6 +418,14 @@ function viewCheckin() {
     }
   });
   camSel.addEventListener('change', () => start({ mode: 'device', deviceId: camSel.value }));
+  $('#copy-url-btn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      toast('Link disalin. Tempel di browser Safari.');
+    } catch {
+      toast('Salin manual dari address bar: ' + location.href, 5000);
+    }
+  });
   $('#qr-file').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
