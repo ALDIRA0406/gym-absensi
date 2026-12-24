@@ -2,7 +2,7 @@
 
 import {
   getDb, save, saveTheme, load, onChange, newMember, findMemberById, findPlan, addAudit,
-  replaceAll, resetAll, removeDemo, STORAGE_MODE, initStorage, setupOwner, login, logout,
+  replaceAll, resetAll, removeDemo, STORAGE_MODE, restoreCachedOnline, initStorage, setupOwner, login, logout,
   syncNow, scanRemote, manualCheckoutRemote, saveMemberRemote, extendMemberRemote,
   saveSettingsRemote, savePlansRemote, createStaffRemote, toggleStaffRemote,
   seedDemoRemote, clearDemoRemote, importBackupRemote, getLocalLegacySnapshot,
@@ -21,7 +21,7 @@ import {
 } from './report.js';
 import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=12';
+import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=13';
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
 } from './ui.js';
@@ -118,7 +118,7 @@ function renderAuthCard(title, sub, bodyHtml) {
     <div class="auth-card">
       <div class="auth-head">
         <div>
-          <img src="img/logo.png" alt="${esc(gymName)}" class="auth-logo" width="640" height="218">
+          <img src="img/logo.png?v=13" alt="${esc(gymName)}" class="auth-logo" width="384" height="133" decoding="async">
           <span class="muted">${esc(sub)}</span>
         </div>
         <button class="btn small" id="auth-theme" type="button">${d.settings.theme === 'dark' ? 'Tema terang' : 'Tema gelap'}</button>
@@ -241,6 +241,7 @@ async function route() {
   const fresh = view.cloneNode(false);
   view.replaceWith(fresh);
   view = fresh;
+  document.documentElement.classList.remove('boot-auth');
 
   if (STORAGE_MODE.online && (!STORAGE_MODE.dbConfigured || !STORAGE_MODE.dbReady)) {
     document.body.classList.add('auth-mode');
@@ -911,7 +912,7 @@ function viewMember(id) {
       <div style="display:grid;gap:12px">
         <div class="print-area">
           <div class="card-id">
-            <header style="display:flex;align-items:center;gap:8px"><img src="img/icon-180.png" alt="" width="24" height="24" style="border-radius:4px;flex:none"><span>${esc(d.settings.gymName)}</span></header>
+            <header style="display:flex;align-items:center;gap:8px"><img src="img/icon-180.png?v=13" alt="" width="24" height="24" decoding="async" style="border-radius:4px;flex:none"><span>${esc(d.settings.gymName)}</span></header>
             <div class="body">
               <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : ''}</div></div></div>
               <div class="qr">${qrSvg(qrPayload(m))}</div>
@@ -1507,12 +1508,11 @@ function viewSettings() {
 
 async function main() {
   setupShell();
-  view.innerHTML = `<div class="panel"><div class="empty"><strong>Memuat sistem absensi...</strong></div></div>`;
-  await initStorage();
-  if (!STORAGE_MODE.online) autoCloseStale();
+  const hasCache = restoreCachedOnline();
+  let booted = false;
   onChange(() => {
     if (STORAGE_MODE.online && !STORAGE_MODE.user) {
-      route();
+      if (booted) route();
       return;
     }
     updateChrome();
@@ -1524,6 +1524,26 @@ async function main() {
   setInterval(() => {
     if (!STORAGE_MODE.online && autoCloseStale()) refreshNavCount();
   }, 30000);
+
+  if (hasCache) {
+    await route();
+    booted = true;
+    initStorage().then(() => {
+      if (!STORAGE_MODE.online) {
+        autoCloseStale();
+        route();
+      }
+    });
+    return;
+  }
+
+  const loadTimer = setTimeout(() => {
+    if (!booted) view.innerHTML = `<div class="panel"><div class="empty"><strong>Memuat sistem absensi...</strong></div></div>`;
+  }, document.documentElement.classList.contains('boot-auth') ? 350 : 120);
+  await initStorage();
+  booted = true;
+  clearTimeout(loadTimer);
+  if (!STORAGE_MODE.online) autoCloseStale();
   await route();
 }
 

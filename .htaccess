@@ -6,8 +6,16 @@ DirectoryIndex index.html
 </IfModule>
 
 <IfModule mod_headers.c>
-  <FilesMatch "\.(html|htm|js|mjs|css)$">
+  <FilesMatch "\.(html|htm)$">
     Header unset Expires
     Header set Cache-Control "no-cache, no-store, must-revalidate"
+  </FilesMatch>
+  <FilesMatch "\.(js|mjs|css)$">
+    Header unset Expires
+    Header set Cache-Control "no-cache, must-revalidate"
+  </FilesMatch>
+  <FilesMatch "\.(png|jpe?g|webp|gif|svg|woff2|ico)$">
+    Header unset Expires
+    Header set Cache-Control "public, max-age=2592000"
   </FilesMatch>
 </IfModule>

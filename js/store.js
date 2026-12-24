@@ -7,6 +7,7 @@ import { uid, randomToken } from './util.js';
 
 const KEY = 'gymabsensi.v1';
 const CACHE_KEY = 'gymabsensi.cache';
+const USER_HINT_KEY = 'gymabsensi.userHint';
 const QUEUE_KEY = 'gymabsensi.offlineQueue';
 const THEME_KEY = 'gymabsensi.theme';
 
@@ -193,10 +194,26 @@ function writeQueue(arr) {
   STORAGE_MODE.queueCount = arr.length;
 }
 
+function saveUserHint(user) {
+  try {
+    if (user && user.name) {
+      ls().setItem(USER_HINT_KEY, JSON.stringify({
+        id: user.id ?? null,
+        name: user.name,
+        email: user.email || '',
+        role: user.role || 'staff',
+      }));
+    } else {
+      ls().removeItem(USER_HINT_KEY);
+    }
+  } catch { /* abaikan */ }
+}
+
 function hydrateSnapshot(snap, user = null) {
   if (!snap) return;
   if (user) STORAGE_MODE.user = user;
   const activeUser = STORAGE_MODE.user;
+  if (STORAGE_MODE.online && activeUser) saveUserHint(activeUser);
   db = {
     ...defaultDb(),
     ...snap,
@@ -240,10 +257,13 @@ async function apiFetch(route, { method = 'GET', body = null, query = null } = {
   if (!res.ok) {
     const err = new Error(data?.error || `HTTP ${res.status}`);
     err.status = res.status;
-    if (res.status === 401 && STORAGE_MODE.user) {
-      STORAGE_MODE.user = null;
-      stopSyncLoop();
-      notify();
+    if (res.status === 401) {
+      saveUserHint(null);
+      if (STORAGE_MODE.user) {
+        STORAGE_MODE.user = null;
+        stopSyncLoop();
+        notify();
+      }
     }
     throw err;
   }
@@ -325,14 +345,65 @@ export function stopSyncLoop() {
   }
 }
 
+export function restoreCachedOnline() {
+  if (typeof fetch !== 'function' || typeof location === 'undefined' || location.protocol === 'file:') return false;
+  try {
+    const rawUser = ls().getItem(USER_HINT_KEY);
+    const rawCache = ls().getItem(CACHE_KEY);
+    if (!rawUser || !rawCache) return false;
+    const user = JSON.parse(rawUser);
+    const snap = JSON.parse(rawCache);
+    if (!user || !user.name || !snap || typeof snap !== 'object') return false;
+    db = {
+      ...defaultDb(),
+      ...snap,
+      settings: {
+        ...defaultDb().settings,
+        ...(snap.settings || {}),
+        staffName: user.name || snap.settings?.staffName || 'Petugas',
+        theme: loadTheme(),
+      },
+    };
+    STORAGE_MODE.id = 'mysql';
+    STORAGE_MODE.online = true;
+    STORAGE_MODE.label = 'Online · Tersimpan di MySQL & sinkron otomatis';
+    STORAGE_MODE.dbConfigured = true;
+    STORAGE_MODE.dbReady = true;
+    STORAGE_MODE.hasOwner = true;
+    STORAGE_MODE.user = user;
+    STORAGE_MODE.rev = Number(snap.rev || 0);
+    STORAGE_MODE.queueCount = readQueue().length;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function initStorage() {
   STORAGE_MODE.queueCount = readQueue().length;
-  if (typeof fetch !== 'function' || location.protocol === 'file:') {
+  if (typeof fetch !== 'function' || typeof location === 'undefined' || location.protocol === 'file:') {
     load();
     return STORAGE_MODE;
   }
+  const hasCachedSession = STORAGE_MODE.online && !!STORAGE_MODE.user;
   try {
-    const st = await apiFetch('auth_status');
+    let st = null;
+    if (typeof window !== 'undefined' && window.__earlyAuthPromise) {
+      const earlyPromise = window.__earlyAuthPromise;
+      window.__earlyAuthPromise = null;
+      const early = await earlyPromise;
+      if (early && early.nonJson) {
+        const err = new Error('Server mengembalikan respons non-JSON.');
+        err.nonJson = true;
+        throw err;
+      }
+      if (early && early.ok && early.data && typeof early.data.dbConfigured === 'boolean') {
+        st = early.data;
+      }
+    }
+    if (!st) {
+      st = await apiFetch('auth_status');
+    }
     if (typeof st.dbConfigured === 'boolean') {
       STORAGE_MODE.id = 'mysql';
       STORAGE_MODE.online = true;
@@ -341,6 +412,7 @@ export async function initStorage() {
       STORAGE_MODE.dbReady = st.dbReady;
       STORAGE_MODE.hasOwner = !!st.hasOwner;
       STORAGE_MODE.user = st.user ?? null;
+      saveUserHint(STORAGE_MODE.user);
       if (STORAGE_MODE.user) {
         try {
           const cached = ls().getItem(CACHE_KEY);
@@ -354,14 +426,29 @@ export async function initStorage() {
         }
         startSyncLoop();
         flushOfflineQueue().catch(() => {});
+      } else {
+        try { ls().removeItem(CACHE_KEY); } catch { /* abaikan */ }
+        db = defaultDb();
+        STORAGE_MODE.rev = 0;
+        if (hasCachedSession) notify();
       }
       return STORAGE_MODE;
     }
-  } catch {
+  } catch (err) {
+    // Jika masih ada cache sesi online valid & hanya gangguan jaringan sementara, pertahankan UI agar kasir tetap bisa scan offline.
+    if (hasCachedSession && !err?.nonJson) {
+      STORAGE_MODE.syncError = 'Offline · memakai cache lokal';
+      startSyncLoop();
+      notify();
+      return STORAGE_MODE;
+    }
     // Tidak ada backend PHP -> mode lokal (demo/test)
   }
+  saveUserHint(null);
   STORAGE_MODE.online = false;
+  STORAGE_MODE.user = null;
   load();
+  if (hasCachedSession) notify();
   return STORAGE_MODE;
 }
 
@@ -396,6 +483,8 @@ export async function login({ email, password }) {
 export async function logout() {
   stopSyncLoop();
   try { await apiFetch('logout', { method: 'POST', body: {} }); } catch { /* abaikan */ }
+  saveUserHint(null);
+  try { ls().removeItem(CACHE_KEY); } catch { /* abaikan */ }
   STORAGE_MODE.user = null;
   STORAGE_MODE.rev = 0;
   db = defaultDb();
