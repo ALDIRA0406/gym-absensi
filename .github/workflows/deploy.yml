@@ -68,7 +68,7 @@ jobs:
           OWNER_PASS: ${{ secrets.OWNER_PASS }}
         run: |
           mkdir -p _stage/api
-          cp index.html .htaccess _stage/
+          cp index.html proposal.html .htaccess _stage/
           cp -r css js vendor img _stage/
           cp -a api/. _stage/api/
           rm -f _stage/api/config.example.php _stage/api/config.php

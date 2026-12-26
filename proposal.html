@@ -1,0 +1,2134 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#171411" />
+  <title>Proposal Sistem Absensi QR, Kasir &amp; Laporan Gym</title>
+  <link rel="icon" href="img/icon-180.png?v=13" />
+  <style>
+    @font-face {
+      font-family: "Barlow";
+      src: url("vendor/fonts/barlow-400.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Barlow";
+      src: url("vendor/fonts/barlow-500.woff2") format("woff2");
+      font-weight: 500;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Barlow";
+      src: url("vendor/fonts/barlow-600.woff2") format("woff2");
+      font-weight: 600;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Barlow";
+      src: url("vendor/fonts/barlow-700.woff2") format("woff2");
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    :root {
+      --bg: #f6f2eb;
+      --bg-soft: #efe9df;
+      --surface: #ffffff;
+      --surface-warm: #fbf9f5;
+      --ink: #171411;
+      --ink-2: #484038;
+      --muted: #70665c;
+      --line: #e2dacd;
+      --line-strong: #cbbfae;
+      --accent: #c94613;
+      --accent-dark: #a6360b;
+      --accent-soft: #fbeee8;
+      --green: #166534;
+      --green-soft: #ecfdf3;
+      --red: #991b1b;
+      --red-soft: #fef2f2;
+      --dark-panel: #181410;
+      --dark-panel-2: #241e18;
+      --radius: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 12px 32px rgba(23, 20, 17, 0.06);
+      --shadow-lg: 0 22px 54px rgba(23, 20, 17, 0.14);
+      --container: 1160px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+      margin: 0;
+      font-family: "Barlow", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+      font-size: 16px;
+      overflow-x: hidden;
+    }
+
+    img {
+      display: block;
+      max-width: 100%;
+    }
+
+    a {
+      color: inherit;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .container {
+      width: 100%;
+      max-width: var(--container);
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(246, 242, 235, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      min-height: 64px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-decoration: none;
+      min-width: 0;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      object-fit: contain;
+      border-radius: 8px;
+      background: #181410;
+      padding: 4px;
+      flex-shrink: 0;
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 15px;
+      line-height: 1.15;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+
+    .nav-links a:hover {
+      color: var(--accent);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      border-radius: 9px;
+      padding: 9px 15px;
+      font-weight: 600;
+      font-size: 14px;
+      border: 1px solid transparent;
+      text-decoration: none;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:active {
+      transform: translateY(1px);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-dark);
+      border-color: var(--accent-dark);
+    }
+
+    .btn-outline {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--line-strong);
+    }
+
+    .btn-outline:hover {
+      border-color: var(--ink);
+      background: var(--surface-warm);
+    }
+
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+      border-color: rgba(255, 255, 255, 0.25);
+    }
+
+    .btn-ghost:hover {
+      background: rgba(255, 255, 255, 0.18);
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--dark-panel);
+      color: #f8f5ef;
+      padding: 44px 0 48px;
+      border-bottom: 1px solid #2e261f;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 32px;
+      align-items: center;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #f59e0b;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      padding: 5px 11px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    .hero h1 {
+      margin: 0 0 14px;
+      font-size: clamp(27px, 3.6vw, 41px);
+      line-height: 1.15;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .hero-lead {
+      margin: 0 0 20px;
+      font-size: 16.5px;
+      color: #dbd3c7;
+      max-width: 58ch;
+    }
+
+    .hero-points {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 14px;
+      margin: 0 0 22px;
+      padding: 0;
+      list-style: none;
+    }
+
+    .hero-points li {
+      background: var(--dark-panel-2);
+      border: 1px solid #352d24;
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 14px;
+      color: #ece6dc;
+    }
+
+    .hero-points strong {
+      display: block;
+      color: #fff;
+      font-size: 14.5px;
+      margin-bottom: 2px;
+    }
+
+    .hero-cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .hero-showcase {
+      background: #110e0b;
+      border: 1px solid #362e25;
+      border-radius: 16px;
+      padding: 12px;
+      box-shadow: var(--shadow-lg);
+    }
+
+    .hero-main-shot {
+      position: relative;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid #3d342a;
+      background: #000;
+      cursor: zoom-in;
+    }
+
+    .hero-main-shot img {
+      width: 100%;
+      height: auto;
+    }
+
+    .hero-shot-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 4px 2px;
+      font-size: 13px;
+      color: #cfc5b7;
+    }
+
+    .zoom-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #f8f5ef;
+      background: rgba(23, 20, 17, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      padding: 4px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .hero-thumbs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .hero-thumb {
+      border: 1px solid #3d342a;
+      border-radius: 8px;
+      overflow: hidden;
+      padding: 0;
+      background: #1e1914;
+      aspect-ratio: 16 / 10;
+      transition: border-color 0.15s ease;
+    }
+
+    .hero-thumb.is-active,
+    .hero-thumb:hover {
+      border-color: #f59e0b;
+    }
+
+    .hero-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top center;
+    }
+
+    /* Branding Honest Banner */
+    .note-banner {
+      background: #fff8eb;
+      border-bottom: 1px solid #edd9b4;
+      padding: 12px 0;
+      font-size: 14.5px;
+      color: #4a3514;
+    }
+
+    .note-banner-inner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+    }
+
+    .note-badge {
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: #f59e0b;
+      color: #171411;
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-top: 2px;
+    }
+
+    /* Sections */
+    .section {
+      padding: 48px 0;
+    }
+
+    .section--white {
+      background: var(--surface);
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .section-head {
+      margin-bottom: 24px;
+      max-width: 72ch;
+    }
+
+    .section-kicker {
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .section-head h2 {
+      margin: 0 0 8px;
+      font-size: clamp(22px, 2.7vw, 30px);
+      line-height: 1.2;
+      font-weight: 700;
+    }
+
+    .section-head p {
+      margin: 0;
+      color: var(--ink-2);
+      font-size: 15.5px;
+    }
+
+    /* Field Problem vs Solution Grid */
+    .problem-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .problem-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+
+    .problem-tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--red);
+      background: var(--red-soft);
+      padding: 3px 9px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+    }
+
+    .problem-card h3 {
+      margin: 0 0 8px;
+      font-size: 17.5px;
+      line-height: 1.3;
+    }
+
+    .problem-card p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-2);
+    }
+
+    /* Daily Flow Strip */
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 22px;
+    }
+
+    .flow-step {
+      background: var(--surface-warm);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .flow-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--ink);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      margin-bottom: 10px;
+    }
+
+    .flow-step h4 {
+      margin: 0 0 6px;
+      font-size: 16px;
+    }
+
+    .flow-step p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--ink-2);
+    }
+
+    /* Filter Bar & Screenshot Gallery */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 20px;
+    }
+
+    .filter-btn {
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--ink-2);
+      border-radius: 999px;
+      padding: 8px 15px;
+      font-size: 14px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .filter-btn:hover {
+      border-color: var(--ink);
+      color: var(--ink);
+    }
+
+    .filter-btn.is-active {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #fff;
+    }
+
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .shot-card {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+
+    .shot-card:hover {
+      border-color: var(--line-strong);
+      transform: translateY(-2px);
+    }
+
+    .shot-card.is-hidden {
+      display: none;
+    }
+
+    .shot-media {
+      position: relative;
+      aspect-ratio: 16 / 10;
+      background: #eee7db;
+      border-bottom: 1px solid var(--line);
+      overflow: hidden;
+      cursor: zoom-in;
+      padding: 0;
+      border-left: 0;
+      border-right: 0;
+      border-top: 0;
+      width: 100%;
+      text-align: left;
+    }
+
+    .shot-media img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top center;
+    }
+
+    .shot-media--mobile {
+      background: linear-gradient(135deg, #211c17, #362e26);
+      padding: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .shot-media--mobile img {
+      width: auto;
+      height: 100%;
+      max-width: 100%;
+      object-fit: contain;
+      border-radius: 10px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    }
+
+    .shot-zoom-badge {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      background: rgba(23, 20, 17, 0.86);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+    }
+
+    .shot-body {
+      padding: 15px 16px 17px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+    }
+
+    .shot-cat {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 5px;
+    }
+
+    .shot-body h3 {
+      margin: 0 0 7px;
+      font-size: 17px;
+      line-height: 1.25;
+    }
+
+    .shot-body p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--ink-2);
+    }
+
+    /* Detailed Specifications */
+    .spec-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .spec-card {
+      background: var(--surface-warm);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .spec-card h3 {
+      margin: 0 0 12px;
+      font-size: 18px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .spec-index {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .spec-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 14.5px;
+      color: var(--ink-2);
+    }
+
+    .spec-list li {
+      margin-bottom: 8px;
+    }
+
+    .spec-list li:last-child {
+      margin-bottom: 0;
+    }
+
+    .spec-list strong {
+      color: var(--ink);
+    }
+
+    /* 11 Sheet Excel Table */
+    .excel-box {
+      margin-top: 24px;
+      background: var(--surface-warm);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+
+    .excel-box h3 {
+      margin: 0 0 6px;
+      font-size: 19px;
+    }
+
+    .excel-box > p {
+      margin: 0 0 14px;
+      font-size: 14.5px;
+      color: var(--ink-2);
+    }
+
+    .sheets-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .sheet-item {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+      font-size: 13.5px;
+    }
+
+    .sheet-item strong {
+      display: block;
+      font-size: 14px;
+      color: var(--ink);
+      margin-bottom: 3px;
+    }
+
+    .sheet-item span {
+      color: var(--ink-2);
+      display: block;
+      line-height: 1.4;
+    }
+
+    /* Pricing Section */
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
+    .price-card {
+      background: var(--surface);
+      border: 2px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .price-card:hover {
+      border-color: var(--line-strong);
+    }
+
+    .price-card.is-selected {
+      border-color: var(--accent);
+      box-shadow: 0 10px 28px rgba(201, 70, 19, 0.12);
+      background: #fffdfb;
+    }
+
+    .price-dur {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+
+    .price-total {
+      font-size: 26px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.15;
+      margin-bottom: 6px;
+    }
+
+    .price-rate {
+      font-size: 13.5px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+
+    .price-meta {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+      font-size: 13.5px;
+      color: var(--ink-2);
+    }
+
+    .selected-box {
+      background: var(--dark-panel);
+      color: #f8f5ef;
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .selected-summary-label {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #f59e0b;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+
+    .selected-summary-title {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 0 0 4px;
+    }
+
+    .selected-summary-note {
+      margin: 0;
+      font-size: 14px;
+      color: #d6cdc0;
+    }
+
+    .pkg-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .scope-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    .scope-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .scope-card--included {
+      border-top: 4px solid var(--green);
+    }
+
+    .scope-card--excluded {
+      border-top: 4px solid #b45309;
+    }
+
+    .scope-card h3 {
+      margin: 0 0 12px;
+      font-size: 17.5px;
+    }
+
+    .scope-card ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 14.5px;
+      color: var(--ink-2);
+    }
+
+    .scope-card li {
+      margin-bottom: 8px;
+    }
+
+    /* FAQ */
+    .faq-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .faq-item {
+      background: var(--surface-warm);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+    }
+
+    .faq-item h3 {
+      margin: 0 0 8px;
+      font-size: 16.5px;
+      line-height: 1.3;
+      color: var(--ink);
+    }
+
+    .faq-item p {
+      margin: 0;
+      font-size: 14.5px;
+      color: var(--ink-2);
+    }
+
+    /* Onboarding Footer CTA */
+    .onboard-box {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 24px;
+      box-shadow: var(--shadow);
+    }
+
+    .onboard-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin: 18px 0 0;
+    }
+
+    .onboard-step {
+      background: var(--surface-warm);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-sm);
+      padding: 16px;
+    }
+
+    .onboard-step strong {
+      display: block;
+      font-size: 15.5px;
+      margin-bottom: 5px;
+    }
+
+    .onboard-step p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--ink-2);
+    }
+
+    .footer {
+      padding: 24px 0 36px;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(14, 11, 9, 0.9);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .lightbox.is-open {
+      display: flex;
+    }
+
+    .lightbox-dialog {
+      position: relative;
+      width: 100%;
+      max-width: 1040px;
+      max-height: 92vh;
+      background: #1a1612;
+      color: #f8f5ef;
+      border: 1px solid #3c3329;
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+    }
+
+    .lightbox-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid #312921;
+    }
+
+    .lightbox-counter {
+      font-size: 13px;
+      color: #cbc1b3;
+      font-weight: 600;
+    }
+
+    .lightbox-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .lb-btn {
+      background: #2b231b;
+      color: #f8f5ef;
+      border: 1px solid #473b2f;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+
+    .lb-btn:hover {
+      background: #3a3026;
+    }
+
+    .lightbox-stage {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0e0b09;
+      padding: 14px;
+    }
+
+    .lightbox-stage img {
+      max-width: 100%;
+      max-height: 68vh;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      border-radius: 8px;
+    }
+
+    .lightbox-caption {
+      padding: 13px 18px 16px;
+      border-top: 1px solid #312921;
+    }
+
+    .lightbox-caption h4 {
+      margin: 0 0 4px;
+      font-size: 16.5px;
+    }
+
+    .lightbox-caption p {
+      margin: 0;
+      font-size: 14px;
+      color: #d6cdc0;
+    }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .nav-links {
+        display: none;
+      }
+      .hero-grid {
+        grid-template-columns: 1fr;
+      }
+      .flow-grid,
+      .pricing-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .gallery-grid,
+      .sheets-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .problem-grid,
+      .spec-grid,
+      .scope-grid,
+      .faq-grid,
+      .onboard-steps {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .container {
+        padding: 0 15px;
+      }
+      .topbar-inner {
+        min-height: 58px;
+        gap: 8px;
+      }
+      .brand-logo {
+        width: 32px;
+        height: 32px;
+      }
+      .brand-title {
+        font-size: 13.5px;
+      }
+      .brand-sub,
+      .hide-sm {
+        display: none;
+      }
+      .topbar-actions .btn {
+        padding: 7px 10px;
+        font-size: 12.5px;
+      }
+      .hero {
+        padding: 28px 0 34px;
+      }
+      .hero-points,
+      .flow-grid,
+      .gallery-grid,
+      .sheets-grid,
+      .pricing-grid {
+        grid-template-columns: 1fr;
+      }
+      .btn {
+        padding: 9px 12px;
+        font-size: 13.5px;
+      }
+      .section {
+        padding: 36px 0;
+      }
+      .selected-box {
+        padding: 16px;
+      }
+      .lightbox {
+        padding: 10px;
+      }
+      .lightbox-stage img {
+        max-height: 60vh;
+      }
+    }
+
+    /* Print / Simpan PDF */
+    @media print {
+      @page {
+        size: A4 portrait;
+        margin: 12mm;
+      }
+      body {
+        background: #fff !important;
+        color: #111 !important;
+        font-size: 11.5pt;
+      }
+      .topbar,
+      .filter-bar,
+      .hero-thumbs,
+      .zoom-pill,
+      .shot-zoom-badge,
+      .pkg-actions,
+      .hero-cta-row,
+      .lightbox {
+        display: none !important;
+      }
+      .hero {
+        background: #171411 !important;
+        color: #fff !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+        padding: 22px 0;
+      }
+      .hero-grid {
+        grid-template-columns: 1.15fr 0.85fr;
+        gap: 18px;
+      }
+      .section {
+        padding: 20px 0;
+      }
+      .shot-card.is-hidden {
+        display: flex !important;
+      }
+      .gallery-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      .pricing-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .sheets-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .shot-card,
+      .problem-card,
+      .spec-card,
+      .price-card,
+      .faq-item,
+      .scope-card,
+      .excel-box,
+      .onboard-box {
+        break-inside: avoid;
+        box-shadow: none !important;
+      }
+      .selected-box {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#atas">
+        <img class="brand-logo" src="img/logo.png?v=13" alt="Logo Sistem Gym" />
+        <div class="brand-text">
+          <span class="brand-title">Proposal Sistem <span class="hide-sm">Absensi &amp; Kasir </span>Gym</span>
+          <span class="brand-sub">Tangkapan layar asli + rincian teknis lengkap</span>
+        </div>
+      </a>
+
+      <nav class="nav-links" aria-label="Navigasi proposal">
+        <a href="#alur">Alur Harian</a>
+        <a href="#tangkapan-layar">Foto Fitur (15)</a>
+        <a href="#rincian-teknis">Rincian Teknis</a>
+        <a href="#harga">Harga Paket</a>
+        <a href="#tanya-jawab">Tanya Jawab</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-outline" id="btnPrintPdf"><span class="hide-sm">Cetak / </span>Simpan PDF</button>
+        <a class="btn btn-primary" href="#harga"><span class="hide-sm">Lihat </span>Harga</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="atas">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow">Penawaran Sistem Web Absensi, Member &amp; Laporan Gym</span>
+          <h1>Absensi QR, kontrol keluar-masuk, cetak kartu, dan laporan Excel dalam satu web yang langsung dipakai.</h1>
+          <p class="hero-lead">
+            Halaman ini merangkum seluruh cara kerja sistem lengkap dengan tangkapan layar asli dari aplikasi yang sudah berjalan. Cocok bagi pemilik gym yang ingin melihat detail aturan operasional sebelum memutuskan memakai sistem.
+          </p>
+
+          <ul class="hero-points">
+            <li>
+              <strong>Jalan di HP, Laptop &amp; Scanner USB</strong>
+              Pakai kamera belakang iPhone/Android, webcam laptop, atau colok barcode scanner 2D tanpa instal aplikasi khusus.
+            </li>
+            <li>
+              <strong>Masa Aktif Dihitung Sampai Jam &amp; Menit</strong>
+              Paket 24 jam dihitung tepat dari jam daftar atau perpanjang, bukan hangus tengah malam.
+            </li>
+            <li>
+              <strong>Kirim Foto QR &amp; Pengingat WA Gratis</strong>
+              Tidak perlu sewa bot WhatsApp berbayar bulanan; kartu QR PNG siap kirim langsung dari profil member.
+            </li>
+            <li>
+              <strong>Ekspor Excel 11 Sheet Otomatis</strong>
+              Rekap harian, mingguan, bulanan, tahunan, jam ramai, dan transaksi pakai rumus Excel &amp; Google Sheets.
+            </li>
+          </ul>
+
+          <div class="hero-cta-row">
+            <a class="btn btn-primary" href="#tangkapan-layar">Lihat 15 Foto Fitur Asli</a>
+            <a class="btn btn-ghost" href="#rincian-teknis">Baca Rincian Aturan Teknis</a>
+          </div>
+        </div>
+
+        <div class="hero-showcase">
+          <div class="hero-main-shot" id="heroMainShot" role="button" tabindex="0" aria-label="Perbesar tangkapan layar utama">
+            <img id="heroMainImg" src="img/proposal/checkin-masuk.jpg" alt="Tangkapan layar halaman Check-in saat member berhasil scan masuk" />
+          </div>
+          <div class="hero-shot-caption">
+            <span id="heroCaption">Check-in Masuk: foto member, paket, sisa hari, dan log kejadian langsung muncul.</span>
+            <span class="zoom-pill">Klik gambar untuk perbesar</span>
+          </div>
+          <div class="hero-thumbs" aria-label="Pilih pratinjau cepat">
+            <button type="button" class="hero-thumb is-active" data-hero-idx="1" title="Check-in Masuk">
+              <img src="img/proposal/checkin-masuk.jpg" alt="Check-in masuk" />
+            </button>
+            <button type="button" class="hero-thumb" data-hero-idx="4" title="Daftar Member">
+              <img src="img/proposal/daftar-member.jpg" alt="Daftar member" />
+            </button>
+            <button type="button" class="hero-thumb" data-hero-idx="6" title="Kirim Foto QR &amp; WA">
+              <img src="img/proposal/kirim-wa-qr.jpg" alt="Kirim WA dan foto QR" />
+            </button>
+            <button type="button" class="hero-thumb" data-hero-idx="10" title="Laporan Bulanan &amp; Excel">
+              <img src="img/proposal/laporan-bulan.jpg" alt="Laporan dan Excel" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="note-banner">
+      <div class="container note-banner-inner">
+        <span class="note-badge">Catatan Tampilan</span>
+        <div>
+          Seluruh foto layar di bawah diambil langsung dari sistem yang sedang berjalan dengan contoh nama <strong>Vano Gym</strong>. Saat dipasang untuk gym Anda, <strong>nama gym, logo, foto latar layar login, jam operasional, kapasitas, dan daftar harga paket</strong> disesuaikan penuh mengikuti identitas gym Anda.
+        </div>
+      </div>
+    </div>
+
+    <section class="section" id="alur">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Masalah Lapangan &amp; Solusinya</div>
+          <h2>Apa saja yang dibereskan sistem ini di meja resepsionis?</h2>
+          <p>Kebocoran di gym biasanya terjadi pada hal-hal kecil yang luput dicatat setiap hari. Berikut bagian yang langsung terkontrol begitu sistem dipakai.</p>
+        </div>
+
+        <div class="problem-grid">
+          <article class="problem-card">
+            <span class="problem-tag">Kebocoran 1: Paket habis tetap masuk</span>
+            <h3>Layar merah + bunyi penolakan + tetap masuk catatan</h3>
+            <p>Begitu QR member yang habis paketnya di-scan, layar langsung menampilkan kotak merah <strong>DITOLAK</strong> beserta alasan tepat (misalnya <em>Paket sudah berakhir lewat 3 jam</em>, <em>Cuti</em>, atau <em>Di luar jam operasional</em>). Kejadian penolakan tidak hilang—tetap tercatat di riwayat agar owner tahu.</p>
+          </article>
+
+          <article class="problem-card">
+            <span class="problem-tag">Kebocoran 2: Titip kartu atau foto QR ke teman</span>
+            <h3>Foto profil muncul besar + kode QR acak 20 karakter</h3>
+            <p>Saat member scan, nama, status paket, dan foto profilnya muncul besar di sisi kanan layar agar petugas bisa langsung mencocokkan wajah. Kode QR juga acak (bukan urutan <code>GYM-0001</code>), dan kalau kartu hilang cukup klik <strong>Ganti kode QR</strong>—kartu lama langsung tidak berlaku.</p>
+          </article>
+
+          <article class="problem-card">
+            <span class="problem-tag">Kebocoran 3: Salah hitung atau manipulasi kasir</span>
+            <h3>Peran Owner vs Staf dipisah + Log Aktivitas Staf</h3>
+            <p>Akun Staf hanya menangani absensi masuk/keluar, pendaftaran member baru, perpanjangan, dan cetak struk. Staf tidak bisa mengubah harga paket, menghapus member, menghapus pembayaran, atau menghapus data. Semua perubahan penting tercatat lengkap dengan jam dan nama pelakunya.</p>
+          </article>
+
+          <article class="problem-card">
+            <span class="problem-tag">Kebocoran 4: Rekap manual makan waktu &amp; rawan selisih</span>
+            <h3>Hitungan durasi keluar-masuk &amp; Excel 11 sheet otomatis</h3>
+            <p>Scan pertama dicatat <strong>MASUK</strong>, scan kedua <strong>KELUAR</strong> lengkap menghitung lama latihan. Member yang lupa scan keluar ditutup otomatis pada jam tutup gym. Kapan pun owner butuh laporan per hari, minggu, bulan, atau tahun, tinggal unduh 1 file Excel berisi 11 sheet siap pakai.</p>
+          </article>
+        </div>
+
+        <div class="flow-grid" aria-label="Alur harian dari member daftar sampai tutup kasir">
+          <div class="flow-step">
+            <div class="flow-num">1</div>
+            <h4>Daftar / Perpanjang</h4>
+            <p>Kasir isi nama, foto (opsional), nomor WA, paket, dan metode bayar. Masa aktif dihitung tepat sampai jam &amp; menit transaksi.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">2</div>
+            <h4>Bagikan QR &amp; Struk</h4>
+            <p>Kirim gambar kartu QR langsung ke WhatsApp member secara gratis, atau cetak kartu ukuran dompet KTP beserta struk 80mm / kuitansi A4.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">3</div>
+            <h4>Scan Masuk &amp; Keluar</h4>
+            <p>Member arahkan QR ke kamera HP/tablet/webcam atau scanner USB. Sistem cek status, jam buka, kapasitas ruang, lalu catat jam masuk dan keluar.</p>
+          </div>
+          <div class="flow-step">
+            <div class="flow-num">4</div>
+            <h4>Cek Omzet &amp; Ekspor Excel</h4>
+            <p>Owner memantau siapa saja yang masih di dalam ruangan, antrean pengingat perpanjang, tren jam ramai, dan unduh file <code>.xlsx</code> 11 sheet.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--white" id="tangkapan-layar">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Bukti Tampilan Asli Sistem (15 Foto)</div>
+          <h2>Lihat langsung setiap layar yang dipakai petugas dan owner</h2>
+          <p>Semua gambar di bawah adalah tangkapan layar asli dari web yang sudah berjalan (dengan status <strong>Online · Sinkron</strong>). Klik tombol kategori untuk menyaring, atau klik gambar mana saja untuk melihat ukuran penuh.</p>
+        </div>
+
+        <div class="filter-bar" role="tablist" aria-label="Kategori tangkapan layar">
+          <button type="button" class="filter-btn is-active" data-filter="all">Semua (15)</button>
+          <button type="button" class="filter-btn" data-filter="checkin">Check-in &amp; Scan (4)</button>
+          <button type="button" class="filter-btn" data-filter="member">Member, Kartu &amp; WA (5)</button>
+          <button type="button" class="filter-btn" data-filter="laporan">Struk A4 &amp; Laporan (3)</button>
+          <button type="button" class="filter-btn" data-filter="sistem">Keamanan &amp; Pengaturan (3)</button>
+        </div>
+
+        <div class="gallery-grid" id="galleryGrid">
+          <!-- 0: Login -->
+          <article class="shot-card" data-cat="sistem" data-shot-idx="0">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Halaman Login">
+              <img src="img/proposal/login.jpg" loading="lazy" alt="Layar login dengan logo gym dan latar belakang foto gym" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Keamanan</span>
+              <h3>Halaman Masuk (Login Owner &amp; Staf)</h3>
+              <p>Halaman awal memakai logo dan foto gym Anda sendiri. Tersedia tombol tema terang/gelap dan sistem otomatis mengenali hak akses Owner atau Staf dari akun yang masuk.</p>
+            </div>
+          </article>
+
+          <!-- 1: Check-in Masuk -->
+          <article class="shot-card" data-cat="checkin" data-shot-idx="1">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Check-in Masuk">
+              <img src="img/proposal/checkin-masuk.jpg" alt="Layar Check-in menampilkan status MASUK berwarna hijau lengkap foto member" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Check-in &amp; Scan</span>
+              <h3>Scan Masuk Berhasil (Status Hijau)</h3>
+              <p>Menampilkan jumlah orang di dalam ruangan (<em>3 dari 50</em>), tombol kamera belakang/depan, scan dari foto QR, input scanner USB/nama, hasil <strong>MASUK</strong> besar, plus tabel kejadian terakhir di bawahnya.</p>
+            </div>
+          </article>
+
+          <!-- 2: Check-in Ditolak -->
+          <article class="shot-card" data-cat="checkin" data-shot-idx="2">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Check-in Ditolak">
+              <img src="img/proposal/checkin-ditolak.jpg" loading="lazy" alt="Layar Check-in menampilkan status DITOLAK karena paket berakhir" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Check-in &amp; Scan</span>
+              <h3>Scan Ditolak &amp; Alasannya Tercatat</h3>
+              <p>Jika paket sudah berakhir (sampai selisih jam), berstatus cuti, diblacklist, atau di luar jam buka, muncul status merah <strong>DITOLAK</strong> dan langsung masuk tabel penolakan untuk evaluasi owner.</p>
+            </div>
+          </article>
+
+          <!-- 3: Sedang di dalam -->
+          <article class="shot-card" data-cat="checkin" data-shot-idx="3">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Sedang di Dalam">
+              <img src="img/proposal/sedang-didalam.jpg" loading="lazy" alt="Halaman Sedang di dalam menampilkan daftar member aktif di ruangan gym" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Check-in &amp; Scan</span>
+              <h3>Pantau Member yang Sedang di Dalam</h3>
+              <p>Kasir dan owner tahu siapa saja yang sedang latihan sekarang, masuk lewat perangkat mana, sudah berapa lama di dalam, serta tombol <strong>Keluarkan</strong> bila member pulang lupa scan keluar.</p>
+            </div>
+          </article>
+
+          <!-- 4: Daftar Member -->
+          <article class="shot-card" data-cat="member" data-shot-idx="4">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Daftar Member dan Pengingat">
+              <img src="img/proposal/daftar-member.jpg" loading="lazy" alt="Halaman Daftar member dengan antrean pengingat WhatsApp otomatis" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Member &amp; WA</span>
+              <h3>Daftar Member &amp; Antrean Perlu Pengingat</h3>
+              <p>Pencarian cepat berdasarkan nama, kode, atau nomor HP, filter status lengkap, serta kotak otomatis <strong>Perlu pengingat</strong> berisi member yang habis beberapa hari lagi lengkap tombol kirim WA.</p>
+            </div>
+          </article>
+
+          <!-- 5: Profil Member -->
+          <article class="shot-card" data-cat="member" data-shot-idx="5">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Profil Member">
+              <img src="img/proposal/profil-member.jpg" loading="lazy" alt="Halaman Profil member dengan QR acak, masa aktif presisi, dan riwayat" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Member &amp; WA</span>
+              <h3>Profil Member, Statistik &amp; Ganti Kode QR</h3>
+              <p>Satu halaman berisi masa aktif sampai jam-menit, statistik total kunjungan &amp; rata-rata durasi latihan, riwayat pembayaran, riwayat keluar-masuk, cetak kartu, dan tombol ganti QR jika kartu hilang.</p>
+            </div>
+          </article>
+
+          <!-- 6: Kirim WA + Foto QR -->
+          <article class="shot-card" data-cat="member" data-shot-idx="6">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Kirim Foto QR dan Pengingat WA">
+              <img src="img/proposal/kirim-wa-qr.jpg" loading="lazy" alt="Dialog Kirim Foto QR dan Pengingat WhatsApp gratis tanpa bot" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Member &amp; WA</span>
+              <h3>Kirim Foto Kartu QR ke WhatsApp (Gratis)</h3>
+              <p>Sistem langsung merender gambar PNG kartu QR member beserta pilihan teks pesan (Kartu &amp; Status atau Pengingat Perpanjang). Di HP langsung bagikan ke WA; di laptop cukup salin foto lalu tempel.</p>
+            </div>
+          </article>
+
+          <!-- 7: Cetak Kartu Member -->
+          <article class="shot-card" data-cat="member" data-shot-idx="7">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Cetak Kartu Member CR80">
+              <img src="img/proposal/cetak-kartu.jpg" loading="lazy" alt="Tampilan Cetak Kartu Member ukuran KTP dua sisi depan dan belakang" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Kartu &amp; Struk</span>
+              <h3>Cetak Kartu Member 2 Sisi Ukuran KTP</h3>
+              <p>Tersedia format <strong>Kartu Dompet (85,6 × 54 mm)</strong> sisi depan dan sisi belakang tata tertib siap laminating, atau format <strong>Kartu Besar Potret</strong>. Dicetak 1 halaman bersih tanpa menu web ikut tercetak.</p>
+            </div>
+          </article>
+
+          <!-- 8: Struk Kasir 80mm -->
+          <article class="shot-card" data-cat="member" data-shot-idx="8">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Struk Kasir 80mm">
+              <img src="img/proposal/struk-kasir.jpg" loading="lazy" alt="Preview Struk Kasir 80mm berstempel LUNAS dan nomor invoice" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Kartu &amp; Struk</span>
+              <h3>Struk Kasir Thermal 80mm</h3>
+              <p>Format ringkas untuk printer kasir: nomor transaksi otomatis (<em>INV-...</em>), tanggal dan jam bayar, nama kasir, metode pembayaran (Tunai/QRIS/Transfer), stempel <strong>LUNAS</strong>, dan masa aktif baru.</p>
+            </div>
+          </article>
+
+          <!-- 9: Kuitansi Resmi A4 -->
+          <article class="shot-card" data-cat="laporan" data-shot-idx="9">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Kuitansi Resmi A4">
+              <img src="img/proposal/kuitansi-a4.jpg" loading="lazy" alt="Preview Kuitansi Resmi A4 dengan tabel rincian dan kolom tanda tangan" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Struk &amp; Laporan</span>
+              <h3>Kuitansi Resmi A4 (Dengan Tanda Tangan)</h3>
+              <p>Tinggal klik tab <strong>Kuitansi Resmi (A4)</strong> saat butuh bukti pembayaran resmi untuk member PT/kantor atau paket tahunan, lengkap tabel rincian biaya dan kolom tanda tangan Member &amp; Kasir.</p>
+            </div>
+          </article>
+
+          <!-- 10: Laporan dan Excel -->
+          <article class="shot-card" data-cat="laporan" data-shot-idx="10">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Laporan dan Excel">
+              <img src="img/proposal/laporan-bulan.jpg" loading="lazy" alt="Halaman Laporan dengan filter Hari Minggu Bulan Tahun dan grafik" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Laporan &amp; Excel</span>
+              <h3>Laporan Hari, Minggu, Bulan, Tahun &amp; Ekspor Excel</h3>
+              <p>Lihat angka kunjungan, member unik, puncak di dalam, jam paling ramai, penolakan, omzet per paket, dan grafik batang langsung di layar—plus tombol <strong>Unduh Excel (.xlsx)</strong> berisi 11 sheet lengkap.</p>
+            </div>
+          </article>
+
+          <!-- 11: Riwayat Keluar-Masuk -->
+          <article class="shot-card" data-cat="laporan" data-shot-idx="11">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Riwayat Keluar Masuk">
+              <img src="img/proposal/riwayat-kunjungan.jpg" loading="lazy" alt="Tabel Riwayat keluar-masuk menampilkan jam masuk, keluar, durasi, cara keluar, dan pintu" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Laporan &amp; Excel</span>
+              <h3>Riwayat Detail Jam Masuk, Keluar &amp; Pintu Scan</h3>
+              <p>Saring berdasarkan rentang tanggal atau nama member. Ketahuan jelas apakah member keluar lewat <em>Scan QR</em> atau <em>Otomatis (tutup)</em>, serta scan dilakukan dari <em>Kamera HP</em>, <em>Scanner USB</em>, atau <em>Input manual</em>.</p>
+            </div>
+          </article>
+
+          <!-- 12: Pengaturan -->
+          <article class="shot-card" data-cat="sistem" data-shot-idx="12">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Pengaturan Gym">
+              <img src="img/proposal/pengaturan.jpg" loading="lazy" alt="Halaman Pengaturan gym berisi jam buka-tutup 24 jam, kapasitas, dan jeda anti-dobel scan" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Sistem &amp; Aturan</span>
+              <h3>Pengaturan Jam Operasional, Kapasitas &amp; Paket</h3>
+              <p>Atur nama gym, jam buka dan tutup format 24 jam (termasuk gym buka lewat tengah malam atau 24 jam penuh), kapasitas maksimal, jeda anti-dobel scan (detik), batas lupa keluar (jam), dan daftar paket harga.</p>
+            </div>
+          </article>
+
+          <!-- 13: Akun Staf & Audit Trail -->
+          <article class="shot-card" data-cat="sistem" data-shot-idx="13">
+            <button type="button" class="shot-media" aria-label="Perbesar screenshot Log Aktivitas Staf dan Audit">
+              <img src="img/proposal/audit-staf.jpg" loading="lazy" alt="Halaman Pengaturan bagian bawah menampilkan Database Online dan Log Aktivitas Staf" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Sistem &amp; Audit</span>
+              <h3>Database Online, Cadangan Data &amp; Audit Staf</h3>
+              <p>Status koneksi MySQL online terlihat jelas. Setiap aksi sensitif—daftar member, perpanjang, ganti QR, ubah pengaturan—masuk ke <strong>Log aktivitas staf &amp; sistem</strong> yang bisa dicari kapan saja, plus ekspor cadangan <code>.json</code>.</p>
+            </div>
+          </article>
+
+          <!-- 14: Tampilan HP -->
+          <article class="shot-card" data-cat="checkin" data-shot-idx="14">
+            <button type="button" class="shot-media shot-media--mobile" aria-label="Perbesar screenshot Tampilan Responsif HP">
+              <img src="img/proposal/tampilan-hp.jpg" loading="lazy" alt="Tampilan web absensi dibuka dari HP 390px menampilkan hasil scan KELUAR" />
+              <span class="shot-zoom-badge">Perbesar</span>
+            </button>
+            <div class="shot-body">
+              <span class="shot-cat">Responsif HP</span>
+              <h3>Rapi di Layar HP (iPhone &amp; Android)</h3>
+              <p>Petugas meja depan tidak wajib punya laptop. Buka link dari Safari iPhone atau Chrome Android, tampilannya langsung menyesuaikan layar HP dan langsung menampilkan status <strong>KELUAR</strong> beserta total durasi latihan.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="rincian-teknis">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Rincian Teknis Lengkap</div>
+          <h2>Detail cara kerja setiap modul (untuk dicek sebelum pasang)</h2>
+          <p>Di bawah ini rincian lengkap bagaimana sistem memperlakukan skenario harian yang sering ditanyakan pemilik gym.</p>
+        </div>
+
+        <div class="spec-grid">
+          <article class="spec-card">
+            <h3><span class="spec-index">A</span> Aturan Scan Masuk, Keluar &amp; Anti-Dobel</h3>
+            <ul class="spec-list">
+              <li><strong>Otomatis masuk lalu keluar:</strong> scan ke-1 mencatat jam masuk; scan ke-2 mencatat jam keluar sekaligus menghitung durasi latihan (contoh: <code>1 j 24 m</code>).</li>
+              <li><strong>4 jalur scan fleksibel:</strong> kamera belakang HP (langsung aktif sebagai kamera utama di iPhone/Android), pilih foto QR dari galeri, ketik kode/nama manual, atau scan memakai alat scanner 2D USB/Bluetooth.</li>
+              <li><strong>Jeda anti-dobel scan:</strong> secara standar disetel <code>60 detik</code> (bisa diubah Owner) agar member yang tidak sengaja terscan 2 kali berturut-turut tidak langsung dianggap masuk-keluar.</li>
+              <li><strong>Scan keluar tetap diizinkan:</strong> apabila paket member habis beberapa menit saat ia sudah telanjur di dalam ruangan, scan keluar tetap dicatat rapi tanpa macet.</li>
+              <li><strong>Mode Kiosk:</strong> mengunci tampilan agar fokus pada layar Check-in di tablet/monitor meja depan, tanpa memperlihatkan menu pengaturan dan keuangan.</li>
+            </ul>
+          </article>
+
+          <article class="spec-card">
+            <h3><span class="spec-index">B</span> Hitungan Masa Aktif, Perpanjangan &amp; Data Lama</h3>
+            <ul class="spec-list">
+              <li><strong>Presisi 24 jam per hari:</strong> jika member daftar paket 1 hari pukul <code>18:17</code> hari ini, aktifnya berakhir pukul <code>18:17</code> besok—tidak tiba-tiba hangus tengah malam. Paket 30 hari dihitung penuh 30 × 24 jam.</li>
+              <li><strong>Perpanjang sebelum habis:</strong> tambahan hari langsung disambung dari tanggal &amp; jam berakhir paket sebelumnya agar sisa hari tidak terbuang.</li>
+              <li><strong>Perpanjang sesudah habis:</strong> masa aktif baru dimulai dari waktu pembayaran perpanjangan hari itu.</li>
+              <li><strong>Data member habis tidak terhapus:</strong> seluruh data member nonaktif/expired tetap disimpan di database agar suatu saat balik latihan lagi, riwayatnya masih lengkap.</li>
+              <li><strong>Status khusus lengkap:</strong> mendukung status <em>Aktif</em>, <em>Segera berakhir</em>, <em>Paket berakhir</em>, <em>Cuti</em>, <em>Nonaktif</em>, dan <em>Blacklist</em>.</li>
+            </ul>
+          </article>
+
+          <article class="spec-card">
+            <h3><span class="spec-index">C</span> Kartu Member, Struk Kasir &amp; WhatsApp Gratis</h3>
+            <ul class="spec-list">
+              <li><strong>Kartu Dompet Ukuran KTP (CR80 85,6 × 54 mm):</strong> langsung mencetak sisi depan (identitas gym, foto, paket, QR) dan sisi belakang (kode member &amp; tata tertib gym) siap digunting &amp; dilaminating, plus opsi Kartu Besar Potret.</li>
+              <li><strong>Bukti Bayar Ganda (Struk &amp; A4):</strong> kasir bisa cetak <em>Struk Kasir 80mm</em> berstempel LUNAS ke printer thermal atau cetak <em>Kuitansi Resmi A4</em> lengkap kolom tanda tangan Member &amp; Kasir.</li>
+              <li><strong>Kirim WA + Foto QR tanpa biaya bot:</strong> web otomatis membuat gambar kartu QR berformat PNG dan menyusun teks pesan (kartu baru atau pengingat perpanjang) untuk langsung dikirim lewat aplikasi WhatsApp di HP atau WhatsApp Web/Desktop di laptop.</li>
+              <li><strong>Antrean pengingat otomatis:</strong> daftar member yang paketnya akan berakhir dalam beberapa hari otomatis muncul di kotak <em>Perlu pengingat</em> supaya kasir tinggal klik kirim WA.</li>
+            </ul>
+          </article>
+
+          <article class="spec-card">
+            <h3><span class="spec-index">D</span> Database Online, Putus Internet &amp; Hak Akses</h3>
+            <ul class="spec-list">
+              <li><strong>Sinkron antardevice real-time:</strong> berjalan di atas database MySQL online sehingga kasir pagi pakai HP dan owner malam cek laporan dari laptop datanya sama.</li>
+              <li><strong>Tetap jalan saat internet putus sebentar:</strong> jika Wi-Fi resepsionis tiba-tiba mati, scan absensi masuk antrean lokal di browser dan otomatis disinkronkan saat koneksi kembali tersambung.</li>
+              <li><strong>Pemisahan Owner vs Staf:</strong> hanya Owner yang bisa mengubah jam buka/tutup, kapasitas, harga paket, menambah/mereset password Staf, menghapus member/bayar, atau mengunduh cadangan <code>.json</code>.</li>
+              <li><strong>Log Aktivitas Staf (Audit Trail):</strong> mencatat aksi pendaftaran, perubahan data, pencatatan bayar manual, hingga penggantian kode QR beserta waktu dan nama akunnya.</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="excel-box" id="struktur-excel">
+          <h3>Rincian Isi File Excel Otomatis (.xlsx — 11 Sheet, Kompatibel Google Sheets)</h3>
+          <p>Sekali klik tombol <strong>Unduh Excel</strong> di halaman Laporan, sistem menghasilkan 1 file kerja lengkap memakai rumus asli Excel (<code>SUM</code>, <code>COUNTIFS</code>, <code>SUMIFS</code>) sehingga angka rekap ikut terhitung otomatis saat dibuka di Microsoft Excel maupun Google Sheets.</p>
+
+          <div class="sheets-grid">
+            <div class="sheet-item">
+              <strong>1. Info</strong>
+              <span>Identitas gym, periode tanggal laporan, waktu ekspor, dan ringkasan angka total.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>2. Log Kunjungan</strong>
+              <span>Setiap sesi: tanggal, hari, member, kode, jam masuk, jam keluar, durasi, cara keluar, pintu/perangkat.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>3. Penolakan</strong>
+              <span>Daftar seluruh scan yang ditolak beserta jam, member, dan alasan lengkapnya.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>4. Pembayaran</strong>
+              <span>Catatan transaksi daftar baru, perpanjangan, &amp; bayar manual lengkap nominal, metode, dan kasir.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>5. Rekap Harian</strong>
+              <span>Rekap kunjungan dan pendapatan per tanggal otomatis menghitung dari sheet Log &amp; Pembayaran.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>6. Rekap Mingguan</strong>
+              <span>Perbandingan jumlah kunjungan dan omzet dari minggu ke minggu.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>7. Rekap Bulanan</strong>
+              <span>Tren total latihan, penolakan, dan pendapatan per bulan dalam tahun berjalan.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>8. Rekap Tahunan</strong>
+              <span>Ringkasan akumulasi performa kunjungan dan omzet tahunan.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>9. Rekap Member</strong>
+              <span>Frekuensi hadir dan akumulasi jam latihan per masing-masing member.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>10. Jam Ramai</strong>
+              <span>Distribusi kedatangan per jam sepanjang hari untuk bantu atur jadwal staf, AC, dan kebersihan.</span>
+            </div>
+            <div class="sheet-item">
+              <strong>11. Member</strong>
+              <span>Daftar induk seluruh member (aktif, habis, cuti, nonaktif, blacklist) beserta kontak dan paket.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--white" id="harga">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Skema Harga Langganan</div>
+          <h2>Harga datar Rp 350.000 / bulan, pilih sesuai kebutuhan durasi</h2>
+          <p>Tidak ada biaya per jumlah member, tidak ada biaya bot WhatsApp bulanan, dan perhitungan durasi lurus sesuai masa langganan yang dibayar (tanpa tambahan durasi gratis).</p>
+        </div>
+
+        <div class="pricing-grid" id="pricingGrid" role="radiogroup" aria-label="Pilih paket durasi langganan">
+          <button type="button" class="price-card is-selected" data-months="1" data-total="Rp 350.000" data-desc="Berlaku 1 bulan penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis).">
+            <span class="price-dur">Paket 1 Bulan</span>
+            <span class="price-total">Rp 350.000</span>
+            <span class="price-rate">Rp 350.000 / bulan</span>
+            <span class="price-meta">1 bulan aktif penuh. Cocok untuk coba operasional di bulan pertama.</span>
+          </button>
+
+          <button type="button" class="price-card" data-months="3" data-total="Rp 1.050.000" data-desc="Berlaku 3 bulan penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis).">
+            <span class="price-dur">Paket 3 Bulan</span>
+            <span class="price-total">Rp 1.050.000</span>
+            <span class="price-rate">Rp 350.000 / bulan</span>
+            <span class="price-meta">3 bulan aktif penuh. Bayar sekali untuk satu kuartal operasional.</span>
+          </button>
+
+          <button type="button" class="price-card" data-months="6" data-total="Rp 2.100.000" data-desc="Berlaku 6 bulan penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis).">
+            <span class="price-dur">Paket 6 Bulan</span>
+            <span class="price-total">Rp 2.100.000</span>
+            <span class="price-rate">Rp 350.000 / bulan</span>
+            <span class="price-meta">6 bulan aktif penuh. Praktis tanpa perlu urus perpanjangan tiap bulan.</span>
+          </button>
+
+          <button type="button" class="price-card" data-months="12" data-total="Rp 4.200.000" data-desc="Berlaku 12 bulan / 1 tahun penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis).">
+            <span class="price-dur">Paket 12 Bulan (1 Tahun)</span>
+            <span class="price-total">Rp 4.200.000</span>
+            <span class="price-rate">Rp 350.000 / bulan</span>
+            <span class="price-meta">12 bulan aktif penuh. Sekali beres untuk operasional setahun penuh.</span>
+          </button>
+        </div>
+
+        <div class="selected-box" id="selectedBox">
+          <div>
+            <div class="selected-summary-label">Pilihan Paket Anda</div>
+            <div class="selected-summary-title" id="selectedTitle">Paket 1 Bulan — Rp 350.000</div>
+            <p class="selected-summary-note" id="selectedNote">Berlaku 1 bulan penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis). Semua fitur web, database online, WA QR gratis, dan ekspor Excel 11 sheet sudah termasuk.</p>
+          </div>
+          <div class="pkg-actions">
+            <button type="button" class="btn btn-primary" id="btnCopySummary">Salin Ringkasan Paket</button>
+            <button type="button" class="btn btn-ghost" id="btnPrintPdf2">Cetak / Simpan PDF</button>
+          </div>
+        </div>
+
+        <div class="scope-grid">
+          <div class="scope-card scope-card--included">
+            <h3>Sudah Termasuk dalam Harga Rp 350.000/bulan</h3>
+            <ul>
+              <li><strong>Pemasangan identitas gym Anda:</strong> nama gym, logo, latar layar login, jam buka-tutup, kapasitas ruang, serta daftar paket &amp; harga membership Anda.</li>
+              <li><strong>Seluruh modul aplikasi web:</strong> scan QR kamera &amp; scanner USB/Bluetooth, Mode Kiosk, antrean Sedang di dalam, daftar member, profil &amp; ganti kode QR, cetak kartu KTP CR80 &amp; potret, struk 80mm &amp; kuitansi A4, Kirim WA + Foto QR gratis, Laporan Harian/Mingguan/Bulanan/Tahunan, Ekspor Excel 11 sheet, Multi-akun Owner &amp; Staf, serta Audit Trail.</li>
+              <li><strong>Database online &amp; sinkronisasi:</strong> penyimpanan data member, absensi, dan pembayaran tersinkron antardevice selama masa aktif berlangganan.</li>
+              <li><strong>Pendampingan setup awal:</strong> bantuan isi aturan awal, buat akun Owner &amp; Staf, serta tes jalan pertama bersama tim resepsionis.</li>
+            </ul>
+          </div>
+
+          <div class="scope-card scope-card--excluded">
+            <h3>Di Luar Biaya Sewa Sistem (Opsional / Menyesuaikan Kebutuhan)</h3>
+            <ul>
+              <li><strong>Perangkat keras fisik:</strong> HP, tablet, atau laptop meja depan, printer thermal kasir 80mm, maupun alat barcode scanner 2D meja. <em>Catatan: sistem sudah langsung jalan memakai kamera HP atau webcam laptop yang ada tanpa wajib beli alat tambahan.</em></li>
+              <li><strong>Domain berbayar pribadi:</strong> standar paket memakai alamat web subdomain siap pakai. Bila ingin memakai nama domain khusus berbayar sendiri (<code>.com</code> / <code>.id</code>) atau server berbayar sendiri, biaya domain/hosting tersebut ditanggung terpisah.</li>
+              <li><strong>Bahan cetak fisik:</strong> kertas, plastik laminating, atau cetak kartu PVC bila gym Anda ingin membagikan kartu fisik (karena alternatif gratisnya kartu QR bisa langsung dikirim dalam bentuk gambar ke WhatsApp member).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="tanya-jawab">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Tanya Jawab Detail</div>
+          <h2>Pertanyaan yang paling sering dicek sebelum memutuskan memakai sistem</h2>
+          <p>Jawaban langsung sesuai kondisi asli aplikasi yang sudah terpasang dan diuji.</p>
+        </div>
+
+        <div class="faq-grid">
+          <article class="faq-item">
+            <h3>1. Di tangkapan layar tertulis Vano Gym, apakah nanti punya saya berubah?</h3>
+            <p>Ya, Vano Gym hanya nama contoh pada sistem yang sedang berjalan. Ketika dipasang untuk tempat Anda, nama gym, logo, foto latar login, jam operasional, batas kapasitas, dan seluruh daftar paket beserta harganya disesuaikan dengan data gym Anda.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>2. Kalau internet / Wi-Fi resepsionis mendadak mati, apakah langsung macet?</h3>
+            <p>Tidak. Indikator di pojok layar memang mendeteksi status koneksi, tetapi proses scan absen sementara tersimpan di memori browser perangkat dan otomatis disinkronkan ke database online begitu internet menyala kembali.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>3. Bagaimana mencegah member titip absen pakai foto QR temannya?</h3>
+            <p>Setiap hasil scan selalu menampilkan nama, status paket, dan <strong>foto profil member</strong> secara besar di sisi kanan agar petugas mudah memverifikasi wajah di tempat. Ditambah lagi kode QR memakai 20 karakter acak (bukan urutan angka) dan bisa langsung diganti satu klik bila ada kartu hilang atau disalahgunakan.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>4. Apakah wajib beli scanner barcode dan printer thermal dulu di awal?</h3>
+            <p>Tidak wajib. Di awal, cukup pakai kamera belakang HP (iPhone atau Android) atau webcam laptop untuk scan, kirim kartu QR dan tanda terima lewat WhatsApp, dan cetak struk bila perlu saja. Jika suatu saat pengunjung makin ramai, tinggal colok scanner 2D USB atau printer 80mm—web ini langsung membaca input scanner tanpa ganti sistem.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>5. Member yang masa aktifnya sudah habis apakah datanya ikut terhapus?</h3>
+            <p>Tidak. Data member tidak pernah terhapus otomatis meskipun paketnya habis berbulan-bulan. Riwayat kunjungan, catatan, dan riwayat pembayaran lama tetap tersimpan rapi jika suatu saat member tersebut mendaftar kembali.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>6. File Excel-nya bisa langsung dibuka di Google Sheets juga?</h3>
+            <p>Bisa. File <code>.xlsx</code> yang diunduh memakai standar rumus umum Excel (<code>SUM</code>, <code>COUNTIFS</code>, <code>SUMIFS</code>), sehingga seluruh 11 sheet beserta rekap hari, minggu, bulan, tahun, dan jam ramainya tetap terbaca rapi saat diunggah ke Google Sheets maupun dibuka di Microsoft Excel.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>7. Apa benar fitur kirim foto QR ke WhatsApp gratis tanpa biaya bulanan lagi?</h3>
+            <p>Benar. Sistem tidak memakai jasa bot WhatsApp berbayar per bulan atau per pesan. Web hanya membantu merender gambar kartu QR PNG yang rapi dan menyiapkan teks pengingatnya agar Anda tinggal tekan Bagikan di HP atau Salin &amp; Tempel di WhatsApp Web laptop.</p>
+          </article>
+
+          <article class="faq-item">
+            <h3>8. Untuk harga Rp 350.000/bulan, apakah ada tambahan durasi gratis untuk paket 3/6/12 bulan?</h3>
+            <p>Tidak ada tambahan durasi gratis. Skema harga dibuat transparan datar Rp 350.000/bulan: 1 bulan Rp 350.000, 3 bulan Rp 1.050.000, 6 bulan Rp 2.100.000, dan 12 bulan Rp 4.200.000 sesuai jumlah bulan aktif penuhnya.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section--white">
+      <div class="container">
+        <div class="onboard-box">
+          <div class="section-kicker">Langkah Pemasangan</div>
+          <h2 style="margin:0 0 6px; font-size:24px;">Cara mulai pakai jika sudah cocok dengan rinciannya</h2>
+          <p style="margin:0; color:var(--ink-2); font-size:15px;">Proses persiapan cepat karena seluruh fitur inti sudah jadi dan teruji—tinggal menyesuaikan data gym Anda.</p>
+
+          <div class="onboard-steps">
+            <div class="onboard-step">
+              <strong>1. Pilih Durasi &amp; Kirim Data Gym</strong>
+              <p>Tentukan paket 1, 3, 6, atau 12 bulan, lalu kirimkan nama gym, logo, foto latar login (bila ada), jam buka-tutup, dan daftar harga paket member.</p>
+            </div>
+            <div class="onboard-step">
+              <strong>2. Penyiapan Web &amp; Akun</strong>
+              <p>Kami siapkan alamat web, database online, akun Owner dan akun Staf awal, lalu setting aturan paket dan uji coba scan bersama.</p>
+            </div>
+            <div class="onboard-step">
+              <strong>3. Langsung Jalan di Resepsionis</strong>
+              <p>Petugas langsung bisa input member, bagikan foto kartu QR ke WhatsApp member, cetak kartu atau struk, dan owner bisa pantau laporan setiap saat.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container">
+      Proposal Sistem Absensi QR, Kasir &amp; Laporan Gym &middot; Seluruh tangkapan layar diambil langsung dari sistem yang berjalan.
+    </div>
+  </footer>
+
+  <!-- Lightbox Modal -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lbTitle" aria-hidden="true">
+    <div class="lightbox-dialog">
+      <div class="lightbox-top">
+        <span class="lightbox-counter" id="lbCounter">1 / 15</span>
+        <div class="lightbox-controls">
+          <button type="button" class="lb-btn" id="lbPrev" aria-label="Gambar sebelumnya">&larr; Sebelumnya</button>
+          <button type="button" class="lb-btn" id="lbNext" aria-label="Gambar berikutnya">Berikutnya &rarr;</button>
+          <button type="button" class="lb-btn" id="lbClose" aria-label="Tutup pratinjau">Tutup (Esc)</button>
+        </div>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lbImg" alt="" />
+      </div>
+      <div class="lightbox-caption">
+        <h4 id="lbTitle"></h4>
+        <p id="lbDesc"></p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const shotCards = Array.from(document.querySelectorAll(".shot-card"));
+      const shots = [
+        {
+          title: "Halaman Masuk (Login Owner & Staf)",
+          desc: "Tampilan masuk dengan logo dan foto interior gym Anda. Mendukung tema terang/gelap dan pembeda hak akses akun Owner vs Staf kasir."
+        },
+        {
+          title: "Check-in Scan Masuk (Status Hijau)",
+          desc: "Scan pertama otomatis dicatat MASUK. Layar menampilkan jumlah orang di dalam ruangan, pilihan kamera belakang/depan, scan foto QR, input scanner USB, hasil MASUK besar, dan tabel kejadian terakhir."
+        },
+        {
+          title: "Check-in Ditolak & Alasannya Tercatat",
+          desc: "Member dengan paket habis (dihitung sampai selisih jam), cuti, blacklist, atau datang di luar jam operasional otomatis ditolak dengan kotak merah dan masuk ke riwayat penolakan."
+        },
+        {
+          title: "Pantau Member yang Sedang di Dalam Ruangan",
+          desc: "Menampilkan jumlah dan daftar member yang sedang berlatih secara real-time, jam masuk, perangkat scan yang dipakai, serta tombol Keluarkan bila ada yang lupa scan pulang."
+        },
+        {
+          title: "Daftar Member & Antrean Perlu Pengingat WhatsApp",
+          desc: "Cari member cepat berdasarkan nama, kode, atau nomor HP, saring berdasarkan status, dan lihat kotak antrean Perlu pengingat yang otomatis muncul menjelang masa aktif habis."
+        },
+        {
+          title: "Profil Member Lengkap, Statistik & Ganti Kode QR",
+          desc: "Menampilkan status aktif sampai jam-menit, statistik kunjungan, total jam latihan, riwayat pembayaran, riwayat sesi, cetak kartu, kirim WA + foto QR, serta tombol Ganti kode QR bila kartu hilang."
+        },
+        {
+          title: "Kirim Foto Kartu QR & Pengingat WhatsApp (Gratis)",
+          desc: "Web merender file gambar kartu QR PNG siap kirim dan teks pengingat tanpa perlu sewa bot WA berbayar. Di HP tinggal ketuk Bagikan WA + Gambar, di laptop cukup Salin Foto QR lalu tempel di WhatsApp."
+        },
+        {
+          title: "Cetak Kartu Member 2 Sisi Ukuran Dompet KTP (CR80)",
+          desc: "Tersedia format Kartu Dompet ukuran KTP (85,6 x 54 mm) sisi depan dan belakang tata tertib siap laminating, atau format Kartu Besar Potret. Dicetak 1 halaman bersih tanpa menu samping ikut tercetak."
+        },
+        {
+          title: "Struk Kasir Thermal 80mm Berstempel LUNAS",
+          desc: "Struk ringkas untuk printer kasir dengan nomor transaksi INV otomatis, nama kasir bertugas, metode bayar Tunai/QRIS/Transfer, stempel LUNAS, dan keterangan durasi aktif member."
+        },
+        {
+          title: "Kuitansi Resmi A4 Dengan Kolom Tanda Tangan",
+          desc: "Pilihan format resmi ukuran kertas A4 dengan tabel rincian paket dan kolom tanda tangan Member serta Kasir untuk transaksi besar atau member perusahaan."
+        },
+        {
+          title: "Laporan Hari, Minggu, Bulan, Tahun & Ekspor Excel 11 Sheet",
+          desc: "Menampilkan KPI kunjungan, puncak di dalam, jam tersibuk, penolakan, omzet, rincian paket, dan grafik batang—serta tombol unduh file Excel (.xlsx) 11 sheet memakai rumus otomatis."
+        },
+        {
+          title: "Riwayat Detail Keluar-Masuk, Cara Keluar & Pintu Scan",
+          desc: "Pencarian rentang tanggal dengan tab Keluar-masuk dan Ditolak. Menunjukkan jam masuk, jam keluar, total durasi, apakah keluar lewat Scan QR atau Otomatis (tutup), dan asal perangkat scan."
+        },
+        {
+          title: "Pengaturan Jam Buka-Tutup, Kapasitas & Daftar Paket",
+          desc: "Owner dapat mengatur nama gym, jam buka dan jam tutup format 24 jam (mendukung lewat tengah malam maupun buka 24 jam), kapasitas ruang, jeda anti-dobel scan, batas lupa keluar, dan daftar paket harga."
+        },
+        {
+          title: "Status Database Online, Cadangan Data & Audit Trail Staf",
+          desc: "Memantau status MySQL online aktif, mengunduh atau memulihkan cadangan penuh .json, serta mengecek Log aktivitas staf dan sistem untuk memantau perubahan penting."
+        },
+        {
+          title: "Tampilan Rapi & Cepat di HP (iPhone & Android)",
+          desc: "Seluruh menu, hasil scan KELUAR beserta durasi latihan, daftar member, dan laporan menyesuaikan layar ponsel dengan rapi tanpa harus menggulir ke samping."
+        }
+      ].map((meta, idx) => {
+        const img = shotCards[idx] && shotCards[idx].querySelector("img");
+        return {
+          src: img ? img.src : "",
+          title: meta.title,
+          desc: meta.desc
+        };
+      });
+
+      // Hero Quick Showcase Switcher
+      const heroMainImg = document.getElementById("heroMainImg");
+      const heroCaption = document.getElementById("heroCaption");
+      const heroMainShot = document.getElementById("heroMainShot");
+      const heroThumbs = Array.from(document.querySelectorAll(".hero-thumb"));
+      let activeHeroShotIdx = 1;
+
+      function setHeroShot(idx) {
+        const item = shots[idx];
+        if (!item) return;
+        activeHeroShotIdx = idx;
+        heroMainImg.src = item.src;
+        heroMainImg.alt = item.title;
+        heroCaption.textContent = item.title + " — klik gambar untuk memperbesar.";
+        heroThumbs.forEach((btn) => {
+          btn.classList.toggle("is-active", Number(btn.dataset.heroIdx) === idx);
+        });
+      }
+
+      heroThumbs.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          setHeroShot(Number(btn.dataset.heroIdx));
+        });
+      });
+
+      heroMainShot.addEventListener("click", () => openLightbox(activeHeroShotIdx));
+      heroMainShot.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openLightbox(activeHeroShotIdx);
+        }
+      });
+
+      // Category Filter
+      const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+
+      filterBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const cat = btn.dataset.filter;
+          filterBtns.forEach((b) => b.classList.toggle("is-active", b === btn));
+          shotCards.forEach((card) => {
+            const match = cat === "all" || card.dataset.cat === cat;
+            card.classList.toggle("is-hidden", !match);
+          });
+        });
+      });
+
+      // Gallery Click -> Lightbox
+      shotCards.forEach((card) => {
+        const trigger = card.querySelector(".shot-media");
+        if (!trigger) return;
+        trigger.addEventListener("click", () => {
+          openLightbox(Number(card.dataset.shotIdx));
+        });
+      });
+
+      // Lightbox Logic
+      const lightbox = document.getElementById("lightbox");
+      const lbImg = document.getElementById("lbImg");
+      const lbTitle = document.getElementById("lbTitle");
+      const lbDesc = document.getElementById("lbDesc");
+      const lbCounter = document.getElementById("lbCounter");
+      const lbPrev = document.getElementById("lbPrev");
+      const lbNext = document.getElementById("lbNext");
+      const lbClose = document.getElementById("lbClose");
+      let currentLbIdx = 0;
+
+      function renderLightbox() {
+        const item = shots[currentLbIdx];
+        if (!item) return;
+        lbImg.src = item.src;
+        lbImg.alt = item.title;
+        lbTitle.textContent = item.title;
+        lbDesc.textContent = item.desc;
+        lbCounter.textContent = (currentLbIdx + 1) + " / " + shots.length;
+      }
+
+      function openLightbox(idx) {
+        currentLbIdx = ((idx % shots.length) + shots.length) % shots.length;
+        renderLightbox();
+        lightbox.classList.add("is-open");
+        lightbox.setAttribute("aria-hidden", "false");
+        document.body.style.overflow = "hidden";
+      }
+
+      function closeLightbox() {
+        lightbox.classList.remove("is-open");
+        lightbox.setAttribute("aria-hidden", "true");
+        document.body.style.overflow = "";
+      }
+
+      lbPrev.addEventListener("click", () => {
+        currentLbIdx = (currentLbIdx - 1 + shots.length) % shots.length;
+        renderLightbox();
+      });
+
+      lbNext.addEventListener("click", () => {
+        currentLbIdx = (currentLbIdx + 1) % shots.length;
+        renderLightbox();
+      });
+
+      lbClose.addEventListener("click", closeLightbox);
+      lightbox.addEventListener("click", (e) => {
+        if (e.target === lightbox) closeLightbox();
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (!lightbox.classList.contains("is-open")) return;
+        if (e.key === "Escape") closeLightbox();
+        if (e.key === "ArrowLeft") {
+          currentLbIdx = (currentLbIdx - 1 + shots.length) % shots.length;
+          renderLightbox();
+        }
+        if (e.key === "ArrowRight") {
+          currentLbIdx = (currentLbIdx + 1) % shots.length;
+          renderLightbox();
+        }
+      });
+
+      // Pricing Package Selector
+      const priceCards = Array.from(document.querySelectorAll(".price-card"));
+      const selectedTitle = document.getElementById("selectedTitle");
+      const selectedNote = document.getElementById("selectedNote");
+      const btnCopySummary = document.getElementById("btnCopySummary");
+      let activePkg = {
+        months: "1",
+        total: "Rp 350.000",
+        desc: "Berlaku 1 bulan penuh (Rp 350.000/bulan, tanpa tambahan durasi gratis)."
+      };
+
+      priceCards.forEach((card) => {
+        card.addEventListener("click", () => {
+          priceCards.forEach((c) => c.classList.toggle("is-selected", c === card));
+          activePkg = {
+            months: card.dataset.months,
+            total: card.dataset.total,
+            desc: card.dataset.desc
+          };
+          const label = activePkg.months === "12" ? "Paket 12 Bulan (1 Tahun)" : "Paket " + activePkg.months + " Bulan";
+          selectedTitle.textContent = label + " — " + activePkg.total;
+          selectedNote.textContent = activePkg.desc + " Semua fitur web, database online, WA QR gratis, dan ekspor Excel 11 sheet sudah termasuk.";
+        });
+      });
+
+      btnCopySummary.addEventListener("click", async () => {
+        const label = activePkg.months === "12" ? "12 Bulan (1 Tahun)" : activePkg.months + " Bulan";
+        const text = [
+          "Rincian Pilihan Paket Sistem Absensi & Kasir Gym:",
+          "- Durasi: " + label + " penuh (tanpa tambahan durasi gratis)",
+          "- Total: " + activePkg.total + " (Rp 350.000/bulan)",
+          "- Termasuk: pasang nama & logo gym, absen QR kamera & scanner USB, Mode Kiosk, Struk 80mm & Kuitansi A4, Cetak Kartu KTP, Kirim WA + Foto QR gratis, Laporan & Ekspor Excel 11 sheet, Multi-akun Owner & Staf, dan database online."
+        ].join("\n");
+
+        const origText = btnCopySummary.textContent;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          }
+          btnCopySummary.textContent = "Ringkasan Tersalin!";
+        } catch (err) {
+          btnCopySummary.textContent = "Gagal salin otomatis";
+        }
+        setTimeout(() => {
+          btnCopySummary.textContent = origText;
+        }, 2200);
+      });
+
+      // Print PDF Buttons
+      document.getElementById("btnPrintPdf").addEventListener("click", () => window.print());
+      document.getElementById("btnPrintPdf2").addEventListener("click", () => window.print());
+    })();
+  </script>
+</body>
+</html>
