@@ -12,6 +12,7 @@ const rep = await import('../js/report.js');
 const { seedDemo } = await import('../js/demo.js');
 const { buildWorkbook } = await import('../js/excel.js');
 const U = await import('../js/util.js');
+const UI = await import('../js/ui.js');
 
 let passed = 0;
 const t = (name, fn) => { try { fn(); passed++; console.log('  ok  ', name); } catch (e) { console.error('  GAGAL', name, '\n', e); process.exitCode = 1; } };
@@ -241,6 +242,46 @@ t('waPhone, pembayaran lokal, ganti QR, & hapus member', () => {
   assert.ok(!getDb().payments.some((p) => p.id === pay.id));
   deleteMemberLocal(m.id);
   assert.ok(!getDb().members.some((x) => x.id === m.id));
+});
+t('pengingat WA, subtitle kartu QR, dan pesan presisi 24 jam', () => {
+  const refNow = new Date(2026, 11, 26, 20, 0, 0);
+  const mLong = newMember({
+    name: 'Tono', planId: 'p-bulanan', phone: '081234567890',
+    startAt: U.toLocalIso(new Date(2026, 11, 20, 10, 0, 0)),
+    endAt: U.toLocalIso(new Date(2027, 0, 19, 10, 0, 0)),
+  });
+  const mSoonHours = newMember({
+    name: 'Sari', planId: 'p-harian', phone: '085611112222',
+    startAt: U.toLocalIso(new Date(2026, 11, 26, 1, 0, 0)),
+    endAt: U.toLocalIso(new Date(2026, 11, 27, 1, 0, 0)),
+  });
+  const mExp = newMember({
+    name: 'Budi', planId: 'p-harian', phone: '',
+    startAt: U.toLocalIso(new Date(2026, 11, 24, 19, 24, 0)),
+    endAt: U.toLocalIso(new Date(2026, 11, 25, 19, 24, 0)),
+  });
+  const mCut = newMember({ name: 'Rina', planId: 'p-bulanan', status: 'frozen' });
+
+  assert.equal(UI.needsWaReminder(mLong, refNow).need, false);
+  assert.deepEqual(UI.needsWaReminder(mSoonHours, refNow), { need: true, kind: 'soon' });
+  assert.deepEqual(UI.needsWaReminder(mExp, refNow), { need: true, kind: 'expired' });
+  assert.equal(UI.needsWaReminder(mCut, refNow).need, false);
+
+  assert.match(UI.waCardSubtitle(mLong), /^Bulanan · s\.d\. 19\/01\/2027 10:00$/);
+  assert.equal(UI.waCardSubtitle(mCut), 'Bulanan · Status: Cuti');
+
+  const msgSoon = UI.buildMemberWaMessage(mSoonHours, 'Vano Gym', refNow, 'auto');
+  assert.match(msgSoon, /berakhir dalam \*5 jam/);
+  assert.match(msgSoon, /27\/12\/2026 01:00/);
+  assert.match(msgSoon, /gambar kartu QR terlampir/i);
+
+  const msgExp = UI.buildMemberWaMessage(mExp, 'Vano Gym', refNow, 'reminder');
+  assert.match(msgExp, /telah berakhir pada \*25\/12\/2026 19:24\*/);
+  assert.match(msgExp, /Terlampir kartu QR Anda/);
+
+  const url = UI.buildMemberWaUrl('085611112222', msgSoon);
+  assert.ok(url.startsWith('https://wa.me/6285611112222?text='));
+  assert.equal(UI.buildMemberWaUrl('', msgSoon), '');
 });
 mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));

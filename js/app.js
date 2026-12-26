@@ -26,8 +26,10 @@ import { seedDemo, hasDemo, buildDemoData } from './demo.js';
 import { downloadExcel } from './excel.js';
 import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=13';
 import {
-  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, downloadQrPng, avatar, statusChip, planLabel, expiryText, beep, resizePhoto,
-} from './ui.js';
+  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng,
+  avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
+  beep, resizePhoto,
+} from './ui.js?v=17';
 
 let view = $('#view');
 let leave = null; // dibersihkan saat pindah halaman
@@ -130,21 +132,233 @@ function setKiosk(on) {
   document.body.classList.toggle('kiosk-mode', !!on);
 }
 
-function buildMemberWaUrl(member, now = new Date()) {
-  const num = waPhone(member.phone);
-  if (!num) return '';
-  const gymName = getDb().settings.gymName || 'Vano Gym';
-  const st = membershipState(member, now);
-  let statusLine = `Status: *Aktif* (${planLabel(member)}, s.d. ${expiryText(member, now)}).`;
-  if (member.status === 'frozen') statusLine = 'Status keanggotaan: *Cuti*.';
-  else if (member.status === 'inactive') statusLine = 'Status keanggotaan: *Nonaktif*.';
-  else if (member.status === 'blacklist') statusLine = 'Status keanggotaan: *Diblokir*.';
-  else if (!st.ok) statusLine = st.code === 'expired'
-    ? `Masa aktif paket Anda telah berakhir pada *${fmtDate(parseDateKey(member.end))}*. Yuk perpanjang lagi di resepsionis!`
-    : 'Status: *Belum memiliki paket aktif*.';
-  else if (st.daysLeft <= 7) statusLine = `Pengingat: paket *${planLabel(member)}* Anda berakhir *${st.daysLeft === 0 ? 'hari ini' : `dalam ${st.daysLeft} hari (${fmtDate(parseDateKey(member.end))})`}*.`;
-  const msg = `Halo *${member.name}*,\n\nInformasi kartu member *${gymName}*:\n• Kode Member: *${member.code}*\n• ${statusLine}\n\nTunjukkan kartu QR Anda saat masuk dan keluar gym. Terima kasih!`;
-  return `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+async function copyPngBlob(blob) {
+  if (!blob || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') return false;
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  return true;
+}
+
+async function persistMemberPhone(m, rawPhone) {
+  const clean = String(rawPhone || '').trim().slice(0, 40);
+  if (!clean || clean === (m.phone || '')) return '';
+  if (STORAGE_MODE.online) {
+    await saveMemberRemote({
+      name: m.name,
+      phone: clean,
+      gender: m.gender || '',
+      planId: m.planId || null,
+      start: m.start || null,
+      end: m.end || null,
+      startAt: m.startAt || null,
+      endAt: m.endAt || null,
+      status: m.status || 'active',
+      note: m.note || '',
+    }, m.id);
+  } else {
+    m.phone = clean;
+    addAudit('Ubah No. HP WA', `${m.code} ${m.name}`);
+    save();
+  }
+  return clean;
+}
+
+function openMemberWaDialog(m, initialMode = 'auto', onPhoneSaved = null) {
+  const d = getDb();
+  const gymName = d.settings.gymName || 'Vano Gym';
+  const cardOpts = { gymName, subtitle: waCardSubtitle(m) };
+  let previewUrl = '';
+  let cardErr = '';
+  try {
+    previewUrl = qrCardCanvas(m, cardOpts).toDataURL('image/png');
+  } catch (err) {
+    cardErr = err.message || 'QR belum siap.';
+  }
+
+  const initMsg = buildMemberWaMessage(m, gymName, new Date(), initialMode);
+  const hadValidPhone = !!waPhone(m.phone);
+
+  const dlg = openDialog(
+    `<h2>Kirim Foto QR &amp; Pengingat WA</h2>
+     <div class="wa-send-grid">
+       <div class="wa-preview-box">
+         ${previewUrl ? `<img src="${previewUrl}" alt="Kartu QR ${esc(m.code)}" width="220" height="260">` : `<div class="empty">${esc(cardErr)}</div>`}
+         <span class="muted">Foto kartu QR siap kirim</span>
+       </div>
+       <div style="display:grid;gap:10px;min-width:0">
+         <label class="field">Nomor WhatsApp member
+           <input name="waPhone" id="wa-phone" type="tel" value="${esc(m.phone || '')}" placeholder="Contoh: 081234567890" autocomplete="off">
+         </label>
+         ${!hadValidPhone ? `<label class="check-inline" id="wa-save-wrap" hidden><input type="checkbox" id="wa-save-phone" checked><span>Simpan nomor HP ke profil member</span></label>` : ''}
+         <div class="seg" role="group" aria-label="Pilih template pesan">
+           <button type="button" data-tpl="auto" aria-pressed="${initialMode === 'auto'}">Kartu &amp; Status</button>
+           <button type="button" data-tpl="reminder" aria-pressed="${initialMode === 'reminder'}">Pengingat Perpanjang</button>
+         </div>
+         <label class="field">Pesan WhatsApp (bisa diedit)
+           <textarea name="waMsg" id="wa-msg" rows="6">${esc(initMsg)}</textarea>
+         </label>
+       </div>
+     </div>
+     <p class="hint" id="wa-how-hint" style="margin:0">
+       <b>Gratis tanpa biaya bot WA:</b><br>
+       • <b>Di HP (iPhone/Android):</b> Ketuk <b>Bagikan Foto + Pesan (HP)</b> lalu pilih WhatsApp — file foto QR &amp; teks pengingat langsung terlampir.<br>
+       • <b>Di Laptop/PC:</b> Klik <b>Salin Foto &amp; Buka Chat WA</b> — chat WhatsApp member terbuka dengan teks pengingat siap kirim, lalu tinggal <b>Tempel (Ctrl+V / Paste)</b> foto QR-nya.
+     </p>
+     <div class="wa-actions">
+       <button class="btn" type="button" id="wa-dl">Unduh PNG</button>
+       <button class="btn" type="button" id="wa-copy-img">Salin Foto</button>
+       <button class="btn" type="button" id="wa-copy-txt">Salin Teks</button>
+       <button class="btn primary" type="button" id="wa-share" hidden>Bagikan Foto + Pesan (HP)</button>
+       <button class="btn primary" type="button" id="wa-open">Salin Foto &amp; Buka Chat WA</button>
+     </div>
+     <div id="wa-fallback-wrap" hidden><a class="btn primary" id="wa-fallback-link" href="#" target="_blank" rel="noopener">Buka Chat WhatsApp Sekarang</a></div>
+     <div class="dialog-actions"><button class="btn" type="button" data-close>Tutup</button></div>`,
+    (_fd, close) => close()
+  );
+
+  const phoneEl = $('#wa-phone', dlg);
+  const saveWrap = $('#wa-save-wrap', dlg);
+  const saveChk = $('#wa-save-phone', dlg);
+  const msgEl = $('#wa-msg', dlg);
+  const shareBtn = $('#wa-share', dlg);
+  const openBtn = $('#wa-open', dlg);
+  const fallbackWrap = $('#wa-fallback-wrap', dlg);
+  const fallbackLink = $('#wa-fallback-link', dlg);
+  const tplBtns = $$('[data-tpl]', dlg);
+
+  let readyBlob = null;
+  let readyFile = null;
+  if (previewUrl) {
+    qrCardBlob(m, cardOpts).then((blob) => {
+      readyBlob = blob;
+      if (typeof File === 'function') {
+        readyFile = new File([blob], `QR-${m.code}.png`, { type: 'image/png' });
+        if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+          try {
+            if (navigator.canShare({ files: [readyFile] })) {
+              shareBtn.hidden = false;
+              const isTouchDevice = !!window.matchMedia?.('(pointer: coarse)')?.matches;
+              if (isTouchDevice) {
+                shareBtn.classList.add('primary');
+                openBtn.classList.remove('primary');
+              } else {
+                shareBtn.classList.remove('primary');
+                openBtn.classList.add('primary');
+              }
+            }
+          } catch { /* perangkat tidak mendukung share file */ }
+        }
+      }
+    }).catch(() => {});
+  }
+
+  const syncSaveToggle = () => {
+    if (!saveWrap) return;
+    saveWrap.hidden = !waPhone(phoneEl.value);
+  };
+  phoneEl?.addEventListener('input', syncSaveToggle);
+
+  tplBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      const mode = b.dataset.tpl;
+      tplBtns.forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      msgEl.value = buildMemberWaMessage(m, gymName, new Date(), mode);
+    });
+  });
+
+  const maybeSavePhone = () => {
+    if (saveChk?.checked && waPhone(phoneEl.value)) {
+      persistMemberPhone(m, phoneEl.value).then((saved) => {
+        if (saved) onPhoneSaved?.(saved);
+      }).catch(() => {});
+    }
+  };
+
+  $('#wa-dl', dlg)?.addEventListener('click', () => {
+    try { downloadQrPng(m, cardOpts); toast(`Gambar QR-${m.code}.png diunduh.`); }
+    catch (err) { toast(err.message); }
+  });
+
+  $('#wa-copy-img', dlg)?.addEventListener('click', async () => {
+    let ok = false;
+    try {
+      const blob = readyBlob || await qrCardBlob(m, cardOpts);
+      ok = await copyPngBlob(blob);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      toast('Foto QR disalin. Tempel (Ctrl+V / Paste) di chat WhatsApp.');
+      return;
+    }
+    try {
+      downloadQrPng(m, cardOpts);
+      toast(`Salin foto dibatasi browser; gambar QR-${m.code}.png langsung diunduh.`);
+    } catch (err) {
+      toast(err.message || 'Gagal menyiapkan gambar QR.');
+    }
+  });
+
+  $('#wa-copy-txt', dlg)?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText(msgEl.value);
+      toast('Teks pengingat disalin.');
+    } catch {
+      msgEl?.select();
+      toast('Pilih dan salin teks secara manual.');
+    }
+  });
+
+  shareBtn?.addEventListener('click', async () => {
+    if (!readyFile) { toast('Gambar QR belum siap.'); return; }
+    try {
+      // Panggil navigator.share() langsung di awal handler agar iPhone Safari tidak kehilangan gesture user.
+      await navigator.share({ files: [readyFile], title: `Kartu QR ${m.name}`, text: msgEl.value });
+      maybeSavePhone();
+      toast('Menu bagikan dibuka.');
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      toast('Share gambar langsung tidak didukung browser ini. Gunakan Salin Foto & Buka Chat WA.');
+    }
+  });
+
+  openBtn?.addEventListener('click', async () => {
+    const url = buildMemberWaUrl(phoneEl.value, msgEl.value);
+    if (!url) {
+      toast('Isi Nomor WhatsApp member terlebih dulu (contoh: 0812...).');
+      phoneEl?.focus();
+      return;
+    }
+    let copied = false;
+    let downloaded = false;
+    try {
+      // Salin PNG sebelum berpindah tab agar dokumen tetap memiliki fokus untuk Clipboard API.
+      const blob = readyBlob || await qrCardBlob(m, cardOpts);
+      copied = await copyPngBlob(blob);
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        downloadQrPng(m, cardOpts);
+        downloaded = true;
+      } catch { /* abaikan */ }
+    }
+    maybeSavePhone();
+    const opened = window.open(url, '_blank', 'noopener');
+    if (opened) {
+      fallbackWrap.hidden = true;
+    } else if (fallbackWrap && fallbackLink) {
+      fallbackLink.href = url;
+      fallbackWrap.hidden = false;
+    }
+    if (copied) {
+      toast(opened ? 'Foto QR disalin & chat WA dibuka — tinggal Tempel (Ctrl+V / Paste) gambarnya!' : 'Foto QR disalin! Ketuk "Buka Chat WhatsApp Sekarang".');
+    } else if (downloaded) {
+      toast(opened ? `QR-${m.code}.png diunduh & chat WA dibuka — lampirkan gambarnya di chat.` : `QR-${m.code}.png diunduh! Ketuk "Buka Chat WhatsApp Sekarang".`);
+    } else {
+      toast(opened ? 'Chat WhatsApp dibuka.' : 'Ketuk "Buka Chat WhatsApp Sekarang".');
+    }
+  });
 }
 
 function openReceiptDialog(pay, member) {
@@ -1102,12 +1316,13 @@ function viewMembers() {
       <label class="sr-only" for="q">Cari member</label>
       <input id="q" type="search" placeholder="Cari nama, kode, atau no. HP" style="max-width:340px">
       <label class="sr-only" for="flt">Filter status</label>
-      <select id="flt" style="max-width:220px">
-        <option value="">Semua status</option><option value="active">Aktif</option><option value="soon">Segera berakhir (7 hari)</option>
+      <select id="flt" style="max-width:250px">
+        <option value="">Semua status</option><option value="remind">Perlu pengingat WA (≤3 hari &amp; lewat)</option><option value="active">Aktif</option><option value="soon">Segera berakhir (7 hari)</option>
         <option value="expired">Paket berakhir</option><option value="inside">Sedang di dalam</option><option value="absent">Tidak hadir 14+ hari</option>
         <option value="frozen">Cuti</option><option value="blacklist">Blacklist</option><option value="inactive">Nonaktif</option>
       </select>
     </div>
+    <div id="remind-bar" class="remind-bar" hidden></div>
     <section class="panel"><div class="table-wrap" id="tbl"></div></section>`;
 
   const render = () => {
@@ -1117,9 +1332,23 @@ function viewMembers() {
     const f = $('#flt').value;
     const now = new Date();
     const insideIds = new Set(openSessions().map((s) => s.memberId));
+    const needRemCount = d.members.filter((m) => needsWaReminder(m, now).need).length;
+    const remBar = $('#remind-bar');
+    if (remBar) {
+      if (needRemCount > 0) {
+        remBar.hidden = false;
+        remBar.innerHTML = `<span><b>Perlu pengingat:</b> ${needRemCount} member segera berakhir (≤3 hari) atau sudah berakhir. Ketuk tombol <b>WA</b> untuk kirim foto QR &amp; pengingat.</span>${f !== 'remind' ? ' <button class="btn small" type="button" id="flt-remind-btn">Tampilkan</button>' : ' <button class="btn small" type="button" id="flt-all-btn">Semua member</button>'}`;
+        $('#flt-remind-btn', remBar)?.addEventListener('click', () => { $('#flt').value = 'remind'; render(); });
+        $('#flt-all-btn', remBar)?.addEventListener('click', () => { $('#flt').value = ''; render(); });
+      } else {
+        remBar.hidden = true;
+        remBar.innerHTML = '';
+      }
+    }
     let list = d.members.filter((m) => !q || `${m.name} ${m.code} ${m.phone}`.toLowerCase().includes(q));
     list = list.filter((m) => {
       const st = membershipState(m, now);
+      if (f === 'remind') return needsWaReminder(m, now).need;
       if (f === 'active') return m.status === 'active' && st.ok;
       if (f === 'soon') return m.status === 'active' && st.ok && st.daysLeft <= 7;
       if (f === 'expired') return !st.ok && st.code === 'expired';
@@ -1134,13 +1363,15 @@ function viewMembers() {
       return;
     }
     if (!list.length) { $('#tbl').innerHTML = `<div class="empty"><strong>Tidak ada member yang cocok.</strong><p>Ubah kata kunci atau filter.</p></div>`; return; }
-    $('#tbl').innerHTML = `<table><thead><tr><th>Member</th><th>Kode</th><th>Paket</th><th>Berakhir</th><th>Status</th><th>Terakhir hadir</th></tr></thead><tbody>${list
+    $('#tbl').innerHTML = `<table><thead><tr><th>Member</th><th>Kode</th><th>Paket</th><th>Berakhir</th><th>Status</th><th>Terakhir hadir</th><th class="r">Aksi</th></tr></thead><tbody>${list
       .map((m) => {
         const last = daysSinceLastVisit(m.id, now);
+        const rem = needsWaReminder(m, now);
         return `<tr class="row-link" tabindex="0" data-id="${m.id}"><td><div class="row" style="flex-wrap:nowrap">${avatar(m, 'sm')}<b>${esc(m.name)}</b></div></td><td>${esc(m.code)}</td><td>${esc(planLabel(m))}</td>
           <td>${m.endAt ? esc(fmtDateTimeShort(new Date(m.endAt))) : (m.end ? fmtDate(parseDateKey(m.end)) : '—')}</td>
           <td>${statusChip(m, now)} ${insideIds.has(m.id) ? '<span class="chip inv">Di dalam</span>' : ''}</td>
-          <td>${last == null ? '<span class="muted">Belum pernah</span>' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</td></tr>`;
+          <td>${last == null ? '<span class="muted">Belum pernah</span>' : last === 0 ? 'Hari ini' : `${last} hari lalu`}</td>
+          <td class="r"><button class="btn small" type="button" data-wa-id="${m.id}" title="Kirim Foto QR &amp; Pengingat WA">${rem.need ? 'WA Pengingat' : 'WA'}</button></td></tr>`;
       })
       .join('')}</tbody></table>`;
   };
@@ -1148,8 +1379,18 @@ function viewMembers() {
   onSyncView = () => render();
   $('#q').addEventListener('input', render);
   $('#flt').addEventListener('change', render);
-  view.addEventListener('click', (e) => { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; });
-  view.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; } });
+  view.addEventListener('click', (e) => {
+    const waBtn = e.target.closest('[data-wa-id]');
+    if (waBtn) {
+      e.stopPropagation();
+      const targetMember = findMemberById(waBtn.dataset.waId);
+      if (targetMember) openMemberWaDialog(targetMember, needsWaReminder(targetMember).need ? 'reminder' : 'auto', () => render());
+      return;
+    }
+    const tr = e.target.closest('tr[data-id]');
+    if (tr) location.hash = `#/member/${tr.dataset.id}`;
+  });
+  view.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.target.closest('button, a, input, select')) { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `#/member/${tr.dataset.id}`; } });
   $('#add').addEventListener('click', () => {
     const dlg = openDialog(memberFormHtml(), async (fd, close) => {
       const m = await saveMemberFromForm(fd, null);
@@ -1204,7 +1445,7 @@ function viewMember(id) {
           <button class="btn" id="print" type="button">Cetak kartu</button>
           <button class="btn" id="dl-qr" type="button">Unduh QR (.png)</button>
           <button class="btn" id="rotate-qr" type="button">Ganti kode QR</button>
-          <button class="btn" id="wa-member" type="button">Kirim WhatsApp</button>
+          <button class="btn primary" id="wa-member" type="button">Kirim WA + Foto QR</button>
         </div>
         <p class="muted">QR berisi kode acak, bukan nomor urut, sehingga tidak bisa ditebak. Gunakan "Ganti kode QR" jika kartu hilang.</p>
       </div>
@@ -1214,7 +1455,7 @@ function viewMember(id) {
             <dt class="muted">Status</dt><dd style="margin:0">${statusChip(m, now)} ${inside ? `<span class="chip inv">Di dalam sejak ${timeStr(new Date(inside.in), false)}</span>` : ''}</dd>
             <dt class="muted">Paket</dt><dd style="margin:0">${esc(planLabel(m))}</dd>
             <dt class="muted">Masa aktif</dt><dd style="margin:0">${m.startAt ? esc(fmtDateTimeShort(new Date(m.startAt))) : (m.start ? fmtDate(parseDateKey(m.start)) : '—')} s.d. ${esc(expiryText(m, now))}</dd>
-            <dt class="muted">No. HP</dt><dd style="margin:0">${esc(m.phone || '—')}</dd>
+            <dt class="muted">No. HP</dt><dd id="member-phone-val" style="margin:0">${esc(m.phone || '—')}</dd>
             <dt class="muted">Terdaftar</dt><dd style="margin:0">${fmtDateTimeShort(new Date(m.createdAt))}</dd>
             <dt class="muted">Total bayar</dt><dd style="margin:0">${pays.length ? `${rupiah(totalPaid)} (${pays.length} transaksi)` : '—'}</dd>
             <dt class="muted">Catatan</dt><dd style="margin:0">${esc(m.note || '—')}</dd>
@@ -1244,13 +1485,14 @@ function viewMember(id) {
 
   $('#print').addEventListener('click', () => window.print());
   $('#dl-qr').addEventListener('click', () => {
-    try { downloadQrPng(m, d.settings.gymName); toast(`Gambar QR-${m.code}.png diunduh.`); }
+    try { downloadQrPng(m, { gymName: d.settings.gymName, subtitle: waCardSubtitle(m) }); toast(`Gambar QR-${m.code}.png diunduh.`); }
     catch (err) { toast(err.message); }
   });
   $('#wa-member').addEventListener('click', () => {
-    const url = buildMemberWaUrl(m, new Date());
-    if (!url) { toast('Nomor HP belum diisi atau tidak valid. Klik Ubah data untuk mengisi No. HP.'); return; }
-    window.open(url, '_blank', 'noopener');
+    openMemberWaDialog(m, needsWaReminder(m).need ? 'reminder' : 'auto', (saved) => {
+      const dd = $('#member-phone-val');
+      if (dd) dd.textContent = saved;
+    });
   });
   $('#rotate-qr').addEventListener('click', async () => {
     const ok = await confirmDialog({

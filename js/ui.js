@@ -1,6 +1,6 @@
 // Helper tampilan: toast, dialog, QR SVG, avatar, chip status, bunyi.
 
-import { esc, initials, dayDiff, parseDateKey, fmtDate, fmtDateTimeShort, fmtRemMs } from './util.js';
+import { esc, initials, dayDiff, parseDateKey, fmtDate, fmtDateTimeShort, fmtRemMs, waPhone } from './util.js';
 import { findPlan } from './store.js';
 import { membershipState } from './attendance.js';
 
@@ -79,9 +79,12 @@ export function qrSvg(text) {
 
 export const qrPayload = (member) => `GYMQR:${member.token}`;
 
-/** Unduh gambar PNG QR siap kirim/simpan di HP member. */
-export function downloadQrPng(member, gymName = 'Gym') {
+/** Bangun canvas kartu PNG QR siap kirim, salin, atau unduh. */
+export function qrCardCanvas(member, opts = {}) {
   if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');
+  const cfg = typeof opts === 'string' ? { gymName: opts } : (opts || {});
+  const gymName = cfg.gymName || 'Gym';
+  const subtitle = String(cfg.subtitle || '').trim();
   const qr = globalThis.qrcode(0, 'M');
   qr.addData(qrPayload(member));
   qr.make();
@@ -90,7 +93,7 @@ export function downloadQrPng(member, gymName = 'Gym') {
   const scale = Math.max(8, Math.floor(380 / (n + m * 2)));
   const qrSize = (n + m * 2) * scale;
   const pad = 28;
-  const footer = 74;
+  const footer = subtitle ? 100 : 74;
   const c = document.createElement('canvas');
   c.width = qrSize + pad * 2;
   c.height = qrSize + pad * 2 + footer;
@@ -110,6 +113,39 @@ export function downloadQrPng(member, gymName = 'Gym') {
   ctx.fillStyle = '#5f584e';
   ctx.font = '600 16px sans-serif';
   ctx.fillText(`${member.code} · ${gymName}`, c.width / 2, qrSize + pad + 52, c.width - 32);
+  if (subtitle) {
+    ctx.fillStyle = '#756b5e';
+    ctx.font = '600 14px sans-serif';
+    ctx.fillText(subtitle, c.width / 2, qrSize + pad + 78, c.width - 32);
+  }
+  return c;
+}
+
+/** Konversi canvas kartu QR menjadi Blob PNG. */
+export function qrCardBlob(member, opts = {}) {
+  const c = qrCardCanvas(member, opts);
+  return new Promise((resolve, reject) => {
+    if (typeof c.toBlob === 'function') {
+      c.toBlob((blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Gagal membuat file gambar QR.'));
+      }, 'image/png');
+      return;
+    }
+    try {
+      const bin = atob(c.toDataURL('image/png').split(',')[1]);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      resolve(new Blob([arr], { type: 'image/png' }));
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/** Unduh gambar PNG QR siap kirim/simpan di HP member. */
+export function downloadQrPng(member, opts = {}) {
+  const c = qrCardCanvas(member, opts);
   const a = document.createElement('a');
   a.href = c.toDataURL('image/png');
   a.download = `QR-${member.code}.png`;
@@ -167,6 +203,89 @@ export function expiryText(member, now = new Date()) {
   if (left < 0) return `${when} (lewat ${-left} hari)`;
   if (left === 0) return `${when} (hari ini)`;
   return `${when} (${left} hari lagi)`;
+}
+
+function memberBoundaryLabel(isoAt, dateOnly) {
+  if (isoAt) {
+    const dt = new Date(isoAt);
+    if (!isNaN(dt.getTime())) return fmtDateTimeShort(dt);
+  }
+  return dateOnly ? fmtDate(parseDateKey(dateOnly)) : '—';
+}
+
+/** Ringkasan singkat masa berlaku untuk dicetak di baris bawah gambar QR. */
+export function waCardSubtitle(member) {
+  const plan = planLabel(member);
+  if (member.status === 'frozen') return `${plan} · Status: Cuti`;
+  if (member.status === 'inactive') return `${plan} · Status: Nonaktif`;
+  if (member.status === 'blacklist') return `${plan} · Status: Diblokir`;
+  const endStr = memberBoundaryLabel(member.endAt, member.end);
+  return endStr !== '—' ? `${plan} · s.d. ${endStr}` : plan;
+}
+
+/** Tentukan apakah member perlu pengingat perpanjangan via WA (habis atau <= 3 hari lagi). */
+export function needsWaReminder(member, now = new Date(), withinDays = 3) {
+  if (!member || member.status !== 'active') return { need: false, kind: null };
+  const st = membershipState(member, now);
+  if (!st.ok && st.code === 'expired') return { need: true, kind: 'expired' };
+  if (st.ok) {
+    const soon = st.msLeft != null ? st.msLeft <= withinDays * 86400000 : st.daysLeft <= withinDays;
+    if (soon) return { need: true, kind: 'soon' };
+  }
+  return { need: false, kind: null };
+}
+
+/** Susun pesan WhatsApp kartu member + status/pengingat masa aktif (presisi 24 jam bila tersedia). */
+export function buildMemberWaMessage(member, gymName = 'Vano Gym', now = new Date(), mode = 'auto') {
+  const gym = gymName || 'Vano Gym';
+  const plan = planLabel(member);
+  const planPhrase = plan && plan !== '—' ? `paket *${plan}*` : 'keanggotaan';
+  const st = membershipState(member, now);
+  const endStr = memberBoundaryLabel(member.endAt, member.end);
+  const startStr = memberBoundaryLabel(member.startAt, member.start);
+
+  if (mode === 'reminder') {
+    let remLine = `Status ${planPhrase} Anda aktif s.d. *${endStr}*. Jangan lupa perpanjang tepat waktu agar latihan tetap lancar.`;
+    if (member.status === 'frozen') remLine = 'Status keanggotaan Anda saat ini *Cuti*. Hubungi kasir saat siap aktif kembali.';
+    else if (member.status === 'inactive') remLine = 'Status keanggotaan Anda saat ini *Nonaktif*. Yuk aktifkan kembali di resepsionis!';
+    else if (member.status === 'blacklist') remLine = 'Keanggotaan Anda sedang dibatasi. Silakan hubungi pengelola gym.';
+    else if (!st.ok && st.code === 'expired') {
+      remLine = `Masa aktif ${planPhrase} Anda telah berakhir pada *${endStr}*. Yuk perpanjang lagi di kasir agar QR tetap bisa digunakan check-in!`;
+    } else if (!st.ok) {
+      remLine = 'Anda belum memiliki paket aktif. Silakan pilih paket di meja kasir.';
+    } else if (st.msLeft != null && st.msLeft < 86400000) {
+      remLine = `Masa aktif ${planPhrase} Anda akan berakhir dalam *${fmtRemMs(st.msLeft)}* (${endStr}). Yuk segera perpanjang di kasir!`;
+    } else if (st.daysLeft <= 7) {
+      remLine = `Masa aktif ${planPhrase} Anda berakhir *${st.daysLeft === 0 ? `hari ini (${endStr})` : `dalam ${st.daysLeft} hari (${endStr})`}*. Yuk segera perpanjang di kasir!`;
+    }
+    return `Halo *${member.name}*,\n\nPengingat Member *${gym}*:\n• Kode Member: *${member.code}*\n• ${remLine}\n\nTerlampir kartu QR Anda — simpan di HP untuk scan masuk & keluar gym. Terima kasih!`;
+  }
+
+  let statusLine = `Status: *Aktif* (${plan !== '—' ? `${plan}, ` : ''}s.d. ${endStr}).`;
+  if (member.status === 'frozen') statusLine = 'Status keanggotaan: *Cuti*.';
+  else if (member.status === 'inactive') statusLine = 'Status keanggotaan: *Nonaktif*.';
+  else if (member.status === 'blacklist') statusLine = 'Status keanggotaan: *Diblokir*.';
+  else if (!st.ok) {
+    if (st.code === 'expired') {
+      statusLine = `Pengingat: masa aktif ${planPhrase} Anda telah berakhir pada *${endStr}*. Yuk perpanjang lagi di resepsionis!`;
+    } else if (st.code === 'notstarted') {
+      statusLine = `Masa aktif ${planPhrase} Anda mulai berlaku pada *${startStr}*.`;
+    } else {
+      statusLine = 'Status: *Belum memiliki paket aktif*.';
+    }
+  } else if (st.msLeft != null && st.msLeft < 86400000) {
+    statusLine = `Pengingat: ${planPhrase} Anda berakhir dalam *${fmtRemMs(st.msLeft)}* (${endStr}).`;
+  } else if (st.daysLeft <= 7) {
+    statusLine = `Pengingat: ${planPhrase} Anda berakhir *${st.daysLeft === 0 ? `hari ini (${endStr})` : `dalam ${st.daysLeft} hari (${endStr})`}*.`;
+  }
+  return `Halo *${member.name}*,\n\nInformasi kartu member *${gym}*:\n• Kode Member: *${member.code}*\n• ${statusLine}\n\nSimpan gambar kartu QR terlampir di HP Anda untuk scan masuk dan keluar gym. Terima kasih!`;
+}
+
+/** Bangun link wa.me resmi dengan nomor & teks ter-encode. */
+export function buildMemberWaUrl(phone, text) {
+  const num = waPhone(phone);
+  if (!num) return '';
+  return `https://wa.me/${num}?text=${encodeURIComponent(String(text || ''))}`;
 }
 
 let audioCtx = null;
