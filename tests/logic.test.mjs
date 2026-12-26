@@ -311,6 +311,43 @@ t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
   assert.match(a4Html, /pro-receipt-a4/);
   assert.match(a4Html, /Kuitansi Pembayaran Resmi/);
   assert.match(a4Html, /Member \/ Pembayar/);
+
+  const recWaMsg = UI.buildReceiptWaMessage(pay, m, { settings, kindLabel: 'Daftar baru' });
+  assert.match(recWaMsg, /LUNAS/);
+  assert.match(recWaMsg, /INV-ABC123/);
+  assert.match(recWaMsg, /Rp\s?1\.000\.000/);
+  assert.match(recWaMsg, /gambar struk terlampir/i);
+
+  const drawnTexts = [];
+  const origDocument = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return {
+        width: 0,
+        height: 0,
+        getContext() {
+          return {
+            fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
+            fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+            closePath() {}, fill() {}, stroke() {},
+            fillText(txt) { drawnTexts.push(String(txt)); },
+          };
+        },
+      };
+    },
+  };
+  try {
+    const c = UI.receiptCardCanvas(pay, m, { settings, kindLabel: 'Daftar baru' });
+    assert.equal(c.width, 540);
+    assert.ok(c.height > 400);
+    assert.ok(drawnTexts.includes('Vano Gym'));
+    assert.ok(drawnTexts.includes('LUNAS'));
+    assert.ok(drawnTexts.includes('INV-ABC123'));
+    assert.ok(drawnTexts.some((s) => /Rp\s?1\.000\.000/.test(s)));
+  } finally {
+    globalThis.document = origDocument;
+  }
 });
 mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));

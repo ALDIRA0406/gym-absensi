@@ -19,6 +19,7 @@ export function toast(msg, ms = 3200) {
 /** Buka dialog modal. `html` isi form; `onSubmit(formData, close)` dipanggil saat submit valid. */
 export function openDialog(html, onSubmit) {
   const dlg = $('#dlg');
+  if (dlg.open) dlg.close();
   dlg.innerHTML = `<form method="dialog" novalidate>${html}</form>`;
   const form = $('form', dlg);
   form.addEventListener('click', (e) => {
@@ -135,19 +136,17 @@ export function qrCardCanvas(member, opts = {}) {
   return c;
 }
 
-/** Konversi canvas kartu QR menjadi Blob PNG. */
-export function qrCardBlob(member, opts = {}) {
-  const c = qrCardCanvas(member, opts);
+function canvasToPngBlob(canvas) {
   return new Promise((resolve, reject) => {
-    if (typeof c.toBlob === 'function') {
-      c.toBlob((blob) => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob((blob) => {
         if (blob) resolve(blob);
-        else reject(new Error('Gagal membuat file gambar QR.'));
+        else reject(new Error('Gagal membuat file gambar PNG.'));
       }, 'image/png');
       return;
     }
     try {
-      const bin = atob(c.toDataURL('image/png').split(',')[1]);
+      const bin = atob(canvas.toDataURL('image/png').split(',')[1]);
       const arr = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
       resolve(new Blob([arr], { type: 'image/png' }));
@@ -157,15 +156,46 @@ export function qrCardBlob(member, opts = {}) {
   });
 }
 
-/** Unduh gambar PNG QR siap kirim/simpan di HP member. */
-export function downloadQrPng(member, opts = {}) {
-  const c = qrCardCanvas(member, opts);
+function triggerCanvasDownload(canvas, fileName) {
   const a = document.createElement('a');
-  a.href = c.toDataURL('image/png');
-  a.download = `QR-${member.code}.png`;
+  a.href = canvas.toDataURL('image/png');
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+function drawRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+  if (fillStyle) {
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+  }
+  if (strokeStyle) {
+    ctx.strokeStyle = strokeStyle;
+    ctx.stroke();
+  }
+}
+
+/** Konversi canvas kartu QR menjadi Blob PNG. */
+export function qrCardBlob(member, opts = {}) {
+  return canvasToPngBlob(qrCardCanvas(member, opts));
+}
+
+/** Unduh gambar PNG QR siap kirim/simpan di HP member. */
+export function downloadQrPng(member, opts = {}) {
+  triggerCanvasDownload(qrCardCanvas(member, opts), `QR-${member.code}.png`);
 }
 
 export function avatar(member, cls = '') {
@@ -343,6 +373,161 @@ export function receiptRefCode(pay) {
   const clean = String(pay?.id ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
   const tail = clean.slice(-6) || String(new Date(pay?.paidAt || Date.now()).getTime()).slice(-6);
   return `INV-${tail.padStart(4, '0')}`;
+}
+
+/** Susun teks WhatsApp bukti pembayaran resmi siap kirim ke member. */
+export function buildReceiptWaMessage(pay, member, { settings = {}, kindLabel = 'Pembayaran' } = {}) {
+  const t = new Date(pay.paidAt);
+  const gym = settings.gymName || 'Vano Gym';
+  const ref = receiptRefCode(pay);
+  const activePeriod = member && (member.endAt || member.end)
+    ? `${memberBoundaryLabel(member.startAt, member.start)} s.d. ${memberBoundaryLabel(member.endAt, member.end)}`
+    : '';
+  const lines = [
+    `Halo *${member?.name ?? 'Member'}*,`,
+    '',
+    `Berikut bukti pembayaran resmi *${gym}* *(LUNAS)*:`,
+    `• No. Struk: *${ref}*`,
+    `• Tanggal: ${fmtDateTime(t)}`,
+    `• ID Member: ${member?.code ?? '—'}`,
+    `• Paket: *${pay.planName || '—'}* (${kindLabel})`,
+  ];
+  if (activePeriod) lines.push(`• Masa Aktif: ${activePeriod}`);
+  lines.push(`• Total Bayar: *${rupiah(pay.amount)}* (${pay.method || 'Tunai'})`);
+  lines.push(`• Kasir: ${pay.staff || '—'}`);
+  if (pay.note) lines.push(`• Catatan: ${pay.note}`);
+  lines.push('', 'Simpan bukti pembayaran ini & gambar struk terlampir. Scan kartu QR Anda saat masuk dan keluar gym. Terima kasih!');
+  return lines.join('\n');
+}
+
+/** Bangun canvas gambar PNG struk pembayaran siap kirim ke WhatsApp atau diunduh. */
+export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pembayaran' } = {}) {
+  const t = new Date(pay.paidAt);
+  const gymName = settings.gymName || 'Vano Gym';
+  const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : '';
+  const ref = receiptRefCode(pay);
+  const activePeriod = member && (member.endAt || member.end)
+    ? `${memberBoundaryLabel(member.startAt, member.start)} s.d. ${memberBoundaryLabel(member.endAt, member.end)}`
+    : '';
+
+  const rowsTop = [
+    ['No. Struk', ref],
+    ['Tanggal', fmtDateTime(t)],
+    ['Kasir', pay.staff || '—'],
+  ];
+  const rowsDetail = [
+    ['Member', member?.name || '—'],
+    ['Kode ID', member?.code || '—'],
+    ['Paket', pay.planName || '—'],
+    ['Jenis', kindLabel],
+  ];
+  if (activePeriod) rowsDetail.push(['Masa Aktif', activePeriod]);
+  rowsDetail.push(['Metode', pay.method || 'Tunai']);
+  if (pay.note) rowsDetail.push(['Catatan', pay.note]);
+
+  const W = 540;
+  const padX = 28;
+  const headerH = hours ? 104 : 88;
+  const rowH = 30;
+  const H = headerH + 20 + rowsTop.length * rowH + 22 + rowsDetail.length * rowH + 18 + 68 + 62;
+
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
+
+  // Latar kartu putih bersih + bingkai tipis
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = '#d9d0c3';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, W - 2, H - 2);
+
+  // Header gelap + garis aksen oranye
+  ctx.fillStyle = '#171411';
+  ctx.fillRect(0, 0, W, headerH);
+  ctx.fillStyle = '#d9480f';
+  ctx.fillRect(0, headerH - 4, W, 4);
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(gymName, padX, 34, W - padX * 2 - 110);
+
+  ctx.fillStyle = '#dfd5c7';
+  ctx.font = '600 13px sans-serif';
+  ctx.fillText('BUKTI PEMBAYARAN RESMI', padX, 60, W - padX * 2 - 110);
+  if (hours) {
+    ctx.fillStyle = '#b9ad9e';
+    ctx.font = '500 12px sans-serif';
+    ctx.fillText(`Jam buka: ${hours}`, padX, 82, W - padX * 2);
+  }
+
+  // Lencana LUNAS hijau di kanan header
+  drawRoundRect(ctx, W - padX - 88, 22, 88, 30, 15, '#16a34a', null);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('LUNAS', W - padX - 44, 37);
+
+  let y = headerH + 26;
+  const drawRows = (rows) => {
+    for (const [k, v] of rows) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#6f665a';
+      ctx.font = '500 15px sans-serif';
+      ctx.fillText(k, padX, y, 130);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#1b1713';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(String(v), W - padX, y, W - padX * 2 - 140);
+      y += rowH;
+    }
+  };
+
+  drawRows(rowsTop);
+  ctx.strokeStyle = '#ddd4c8';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(padX, y - 8);
+  ctx.lineTo(W - padX, y - 8);
+  ctx.stroke();
+  y += 14;
+
+  drawRows(rowsDetail);
+  y += 8;
+
+  // Kotak Total Bayar
+  drawRoundRect(ctx, padX, y, W - padX * 2, 58, 10, '#f7f3ec', '#dfd5c6');
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#5f564c';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.fillText('TOTAL BAYAR', padX + 16, y + 29);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#171411';
+  ctx.font = 'bold 23px sans-serif';
+  ctx.fillText(rupiah(pay.amount), W - padX - 16, y + 29, 260);
+  y += 84;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#6f665a';
+  ctx.font = '500 12.5px sans-serif';
+  ctx.fillText('Simpan struk ini sebagai bukti sah. Scan kartu QR saat masuk & keluar.', W / 2, y, W - padX * 2);
+
+  return c;
+}
+
+/** Konversi canvas struk pembayaran menjadi Blob PNG. */
+export function receiptCardBlob(pay, member, opts = {}) {
+  return canvasToPngBlob(receiptCardCanvas(pay, member, opts));
+}
+
+/** Unduh gambar PNG struk pembayaran siap kirim lewat WhatsApp. */
+export function downloadReceiptPng(pay, member, opts = {}) {
+  triggerCanvasDownload(receiptCardCanvas(pay, member, opts), `Struk-${receiptRefCode(pay)}.png`);
 }
 
 /** Bangun HTML struk pembayaran profesional (mode termal 80mm atau kuitansi A4, selalu kontras terang). */
