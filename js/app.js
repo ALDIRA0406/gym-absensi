@@ -22,7 +22,7 @@ import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng, loadQrLib,
   avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, beep, resizePhoto,
-} from './ui.js';
+} from './ui.js?v=21';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -32,7 +32,7 @@ let excelModPromise = null;
 const loadExcel = () => (excelModPromise ??= import('./excel.js'));
 let scanModPromise = null;
 let scanModLoaded = null;
-const loadScan = () => (scanModPromise ??= import('./scan.js?v=19').then((m) => (scanModLoaded = m)));
+const loadScan = () => (scanModPromise ??= import('./scan.js?v=21').then((m) => (scanModLoaded = m)));
 
 let view = $('#view');
 let leave = null; // dibersihkan saat pindah halaman
