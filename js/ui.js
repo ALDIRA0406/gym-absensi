@@ -79,6 +79,20 @@ export function qrSvg(text) {
 
 export const qrPayload = (member) => `GYMQR:${member.token}`;
 
+let qrLibPromise = null;
+/** Muat pustaka pembuat QR hanya saat membuka kartu/kirim WA member. */
+export function loadQrLib() {
+  if (typeof globalThis.qrcode === 'function') return Promise.resolve(globalThis.qrcode);
+  qrLibPromise ??= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'vendor/qrcode.js?v=18';
+    s.onload = () => resolve(globalThis.qrcode);
+    s.onerror = () => { qrLibPromise = null; reject(new Error('Pustaka QR gagal dimuat.')); };
+    document.head.appendChild(s);
+  });
+  return qrLibPromise;
+}
+
 /** Bangun canvas kartu PNG QR siap kirim, salin, atau unduh. */
 export function qrCardCanvas(member, opts = {}) {
   if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');

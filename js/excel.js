@@ -21,7 +21,7 @@ export function loadExcelJS() {
   if (globalThis.ExcelJS) return Promise.resolve(globalThis.ExcelJS);
   exceljsPromise ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = 'vendor/exceljs.min.js';
+    s.src = 'vendor/exceljs.min.js?v=18';
     s.onload = () => resolve(globalThis.ExcelJS);
     s.onerror = () => reject(new Error('Pustaka Excel gagal dimuat.'));
     document.head.appendChild(s);

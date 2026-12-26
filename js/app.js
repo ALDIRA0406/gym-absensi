@@ -19,21 +19,25 @@ import {
   membershipState, REASONS, openSessionOf,
 } from './attendance.js';
 import {
-  periodRange, sessionsIn, deniedIn, paymentsIn, summarize, summarizePayments, distribution, distributionQuestion,
-  memberRecap, daysSinceLastVisit, countableDuration,
-} from './report.js';
-import { seedDemo, hasDemo, buildDemoData } from './demo.js';
-import { downloadExcel } from './excel.js';
-import { startScan, stopScan, scanImageFile, listCameras, setTorch, cameraSupport, explainCameraError, isScanning } from './scan.js?v=13';
-import {
-  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng,
+  $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng, loadQrLib,
   avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
   beep, resizePhoto,
-} from './ui.js?v=17';
+} from './ui.js';
+
+let reportModPromise = null;
+const loadReport = () => (reportModPromise ??= import('./report.js'));
+let demoModPromise = null;
+const loadDemo = () => (demoModPromise ??= import('./demo.js'));
+let excelModPromise = null;
+const loadExcel = () => (excelModPromise ??= import('./excel.js'));
+let scanModPromise = null;
+let scanModLoaded = null;
+const loadScan = () => (scanModPromise ??= import('./scan.js?v=18').then((m) => (scanModLoaded = m)));
 
 let view = $('#view');
 let leave = null; // dibersihkan saat pindah halaman
 let onSyncView = null; // diperbarui saat sinkron latar berjalan
+let routeSeq = 0;
 
 /* ============================== Router & Auth ============================== */
 
@@ -162,7 +166,8 @@ async function persistMemberPhone(m, rawPhone) {
   return clean;
 }
 
-function openMemberWaDialog(m, initialMode = 'auto', onPhoneSaved = null) {
+async function openMemberWaDialog(m, initialMode = 'auto', onPhoneSaved = null) {
+  await loadQrLib();
   const d = getDb();
   const gymName = d.settings.gymName || 'Vano Gym';
   const cardOpts = { gymName, subtitle: waCardSubtitle(m) };
@@ -552,7 +557,9 @@ function viewLogin() {
 }
 
 async function route() {
+  const seq = ++routeSeq;
   if (leave) { try { await leave(); } catch { /* abaikan */ } leave = null; }
+  if (seq !== routeSeq) return;
   onSyncView = null;
   document.body.classList.remove('nav-open');
   $('#menu-btn').setAttribute('aria-expanded', 'false');
@@ -592,8 +599,8 @@ async function route() {
   document.body.classList.toggle('kiosk-mode', name === 'checkin' && isKiosk());
   document.title = `${TITLES[name]} · ${getDb().settings.gymName}`;
   renderNav(name === 'member' ? 'members' : name);
-  VIEWS[name](arg);
-  window.scrollTo(0, 0);
+  await VIEWS[name](arg, () => seq !== routeSeq);
+  if (seq === routeSeq) window.scrollTo(0, 0);
 }
 
 function renderNav(active) {
@@ -641,7 +648,7 @@ function setupShell() {
   });
   $('#theme-btn').addEventListener('click', toggleTheme);
   $('#logout-btn').addEventListener('click', async () => {
-    await stopScan();
+    if (scanModLoaded) await scanModLoaded.stopScan();
     await logout();
     if (location.hash && location.hash !== '#/checkin') {
       history.replaceState(null, '', '#/checkin');
@@ -902,7 +909,7 @@ function viewCheckin() {
     readerEl.innerHTML = idleHtml;
   };
 
-  const applyCameraInfo = async (info) => {
+  const applyCameraInfo = async (info, scan) => {
     camBtn.textContent = 'Matikan kamera';
     const camLabel = info.label || (camMode === 'front' ? 'Kamera depan' : 'Kamera belakang');
     camMsg.textContent = info.usedFallback
@@ -914,7 +921,7 @@ function viewCheckin() {
     } else {
       torchBtn.hidden = true;
     }
-    const cams = await listCameras();
+    const cams = await scan.listCameras();
     if (cams.length > 1) {
       camSel.hidden = false;
       camSel.innerHTML = cams.map((c, i) => `<option value="${esc(c.id)}">${esc(c.label || `Kamera ${i + 1}`)}</option>`).join('');
@@ -923,18 +930,31 @@ function viewCheckin() {
   };
 
   const start = async (target = { mode: camMode }) => {
-    const sup = cameraSupport();
-    if (!sup.ok) { camMsg.textContent = sup.msg; return; }
-    camMsg.textContent = target.mode === 'front' ? 'Menyalakan kamera depan...' : target.mode === 'back' ? 'Menyalakan kamera belakang...' : 'Menyalakan kamera pilihan...';
+    camMsg.textContent = 'Menyiapkan pemindai kamera...';
     camBtn.disabled = true;
     flipBtn.disabled = true;
     camSel.disabled = true;
+    let scan;
+    try {
+      scan = await loadScan();
+    } catch (err) {
+      camBtn.disabled = false; flipBtn.disabled = false; camSel.disabled = false;
+      camMsg.textContent = err.message || 'Gagal memuat modul kamera.';
+      return;
+    }
+    const sup = scan.cameraSupport();
+    if (!sup.ok) {
+      camBtn.disabled = false; flipBtn.disabled = false; camSel.disabled = false;
+      camMsg.textContent = sup.msg;
+      return;
+    }
+    camMsg.textContent = target.mode === 'front' ? 'Menyalakan kamera depan...' : target.mode === 'back' ? 'Menyalakan kamera belakang...' : 'Menyalakan kamera pilihan...';
     torchBtn.hidden = true;
     blackHelp.hidden = true;
     torchOn = false;
     try {
       readerEl.innerHTML = '';
-      const info = await startScan(
+      const info = await scan.startScan(
         'reader',
         (txt) => {
           blackHelp.hidden = true;
@@ -951,7 +971,7 @@ function viewCheckin() {
         },
         (switchedInfo) => {
           blackHelp.hidden = true;
-          applyCameraInfo(switchedInfo);
+          applyCameraInfo(switchedInfo, scan);
         }
       );
       if (!info) return;
@@ -960,10 +980,10 @@ function viewCheckin() {
         saveCamMode(camMode);
         syncFlipBtn();
       }
-      await applyCameraInfo(info);
+      await applyCameraInfo(info, scan);
     } catch (err) {
       stopUi();
-      camMsg.textContent = explainCameraError(err);
+      camMsg.textContent = scan.explainCameraError(err);
     } finally {
       camBtn.disabled = false;
       flipBtn.disabled = false;
@@ -971,8 +991,8 @@ function viewCheckin() {
     }
   };
   camBtn.addEventListener('click', async () => {
-    if (isScanning()) {
-      await stopScan();
+    if (scanModLoaded?.isScanning()) {
+      await scanModLoaded.stopScan();
       stopUi();
       camMsg.textContent = 'Kamera dimatikan.';
     } else {
@@ -986,8 +1006,9 @@ function viewCheckin() {
     start({ mode: camMode });
   });
   torchBtn.addEventListener('click', async () => {
+    const scan = await loadScan();
     const next = !torchOn;
-    if (await setTorch('reader', next)) {
+    if (await scan.setTorch('reader', next)) {
       torchOn = next;
       torchBtn.textContent = torchOn ? 'Lampu: Nyala' : 'Lampu: Mati';
     } else {
@@ -1007,10 +1028,11 @@ function viewCheckin() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (isScanning()) stopUi();
+    if (scanModLoaded?.isScanning()) stopUi();
     camMsg.textContent = 'Membaca QR dari foto...';
     try {
-      const txt = await scanImageFile(file);
+      const scan = await loadScan();
+      const txt = await scan.scanImageFile(file);
       lastRaw = '';
       handle(txt, 'Foto QR', false);
       camMsg.textContent = 'QR berhasil dibaca dari foto.';
@@ -1045,10 +1067,11 @@ function viewCheckin() {
     );
   });
 
+  const warmScanTimer = setTimeout(() => { loadScan().catch(() => {}); }, 80);
   const timer = setInterval(() => {
     if (!STORAGE_MODE.online && autoCloseStale()) { renderOcc(); renderRecent(); }
   }, 30000);
-  leave = async () => { clearInterval(timer); await stopScan(); };
+  leave = async () => { clearTimeout(warmScanTimer); clearInterval(timer); if (scanModLoaded) await scanModLoaded.stopScan(); };
 }
 
 /* ============================== Sedang di dalam ============================== */
@@ -1304,7 +1327,9 @@ async function saveMemberFromForm(fd, existing) {
   return m;
 }
 
-function viewMembers() {
+async function viewMembers(_arg, isStale = () => false) {
+  const { daysSinceLastVisit } = await loadReport();
+  if (isStale()) return;
   const initD = getDb();
   const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   view.innerHTML = `
@@ -1402,12 +1427,14 @@ function viewMembers() {
   });
 }
 
-function viewMember(id) {
+async function viewMember(id, isStale = () => false) {
   const m = findMemberById(id);
   if (!m) {
     view.innerHTML = `<div class="empty"><strong>Member tidak ditemukan.</strong><a class="btn" href="#/members">Kembali ke daftar</a></div>`;
     return;
   }
+  const [{ summarize, daysSinceLastVisit }] = await Promise.all([loadReport(), loadQrLib()]);
+  if (isStale()) return;
   const d = getDb();
   const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   const now = new Date();
@@ -1642,7 +1669,9 @@ function viewMember(id) {
 
 const histState = { from: null, to: null, q: '', tab: 'visits' };
 
-function viewHistory() {
+async function viewHistory(_arg, isStale = () => false) {
+  const { sessionsIn, deniedIn } = await loadReport();
+  if (isStale()) return;
   const today = startOfDay(new Date());
   histState.from ??= dateKey(addDays(today, -6));
   histState.to ??= dateKey(today);
@@ -1704,7 +1733,12 @@ function viewHistory() {
 const repState = { kind: 'day', anchor: null };
 const KIND_LABEL = { day: 'Hari', week: 'Minggu', month: 'Bulan', year: 'Tahun' };
 
-function viewReports() {
+async function viewReports(_arg, isStale = () => false) {
+  const {
+    periodRange, sessionsIn, deniedIn, paymentsIn, summarize, summarizePayments,
+    distribution, distributionQuestion, memberRecap, countableDuration,
+  } = await loadReport();
+  if (isStale()) return;
   repState.anchor ??= startOfDay(new Date());
   const years = new Set([new Date().getFullYear()]);
   getDb().sessions.forEach((s) => years.add(new Date(s.in).getFullYear()));
@@ -1802,6 +1836,7 @@ function viewReports() {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Menyiapkan file...';
     try {
+      const { downloadExcel } = await loadExcel();
       const name = await downloadExcel(Number($('#xl-year').value));
       toast(`File ${name} diunduh.`);
     } catch (err) {
@@ -1840,7 +1875,7 @@ function timeOptionsHtml(cur) {
 function viewSettings() {
   const d = getDb();
   const s = d.settings;
-  const demo = hasDemo();
+  const demo = d.members.some((m) => m.demo) || d.sessions.some((x) => x.demo);
   const online = STORAGE_MODE.online;
   const user = STORAGE_MODE.user;
   const isOwner = !online || user?.role === 'owner';
@@ -2190,6 +2225,7 @@ function viewSettings() {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
+      const { buildDemoData, seedDemo } = await loadDemo();
       if (online) {
         const cur = getDb();
         const payload = buildDemoData(cur.settings, new Date());
@@ -2263,12 +2299,8 @@ async function main() {
     return;
   }
 
-  const loadTimer = setTimeout(() => {
-    if (!booted) view.innerHTML = `<div class="panel"><div class="empty"><strong>Memuat sistem absensi...</strong></div></div>`;
-  }, document.documentElement.classList.contains('boot-auth') ? 350 : 120);
   await initStorage();
   booted = true;
-  clearTimeout(loadTimer);
   if (!STORAGE_MODE.online) autoCloseStale();
   await route();
 }

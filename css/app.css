@@ -263,6 +263,8 @@ body.auth-mode .page, html.boot-auth .page {
     linear-gradient(180deg, rgba(16, 13, 10, 0.56), rgba(16, 13, 10, 0.78)),
     #16120d url('../img/login-bg.jpg?v=13') center / cover no-repeat;
 }
+html.boot-auth .boot-loader { width: min(440px, 100%); box-shadow: 0 20px 52px rgba(0, 0, 0, 0.42); }
+.boot-loader { max-width: 520px; }
 .auth-card { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 24px; display: grid; gap: 16px; box-shadow: 0 20px 52px rgba(0, 0, 0, 0.42); }
 .auth-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 14px; }
 .auth-logo { display: block; width: auto; max-width: 184px; height: auto; max-height: 58px; object-fit: contain; margin-bottom: 6px; }

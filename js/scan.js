@@ -6,7 +6,7 @@ function loadJsQR() {
   if (typeof globalThis.jsQR === 'function') return Promise.resolve(globalThis.jsQR);
   jsqrPromise ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = 'vendor/jsqr.min.js';
+    s.src = 'vendor/jsqr.min.js?v=18';
     s.onload = () => resolve(globalThis.jsQR);
     s.onerror = () => { jsqrPromise = null; reject(new Error('Pustaka pembaca QR gagal dimuat.')); };
     document.head.appendChild(s);

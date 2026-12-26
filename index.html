@@ -23,16 +23,8 @@
       if (m) m.content = t === 'dark' ? '#15120e' : '#f5f2ed';
       var hasHint = false;
       try { hasHint = !!localStorage.getItem('gymabsensi.userHint'); } catch (e) {}
-      if (!hasHint && location.protocol !== 'file:') {
-        var bgPreload = document.createElement('link');
-        bgPreload.rel = 'preload';
-        bgPreload.as = 'image';
-        bgPreload.href = 'img/login-bg.jpg?v=13';
-        bgPreload.fetchPriority = 'high';
-        document.head.appendChild(bgPreload);
-        if (location.hostname.endsWith('.infinityfreeapp.com')) {
-          document.documentElement.classList.add('boot-auth');
-        }
+      if (!hasHint && location.protocol !== 'file:' && location.hostname.endsWith('.infinityfreeapp.com')) {
+        document.documentElement.classList.add('boot-auth');
       }
       if (location.protocol !== 'file:' && typeof fetch === 'function') {
         window.__earlyAuthPromise = fetch('api/index.php?route=auth_status', {
@@ -50,18 +42,12 @@
   </script>
   <link rel="preload" href="img/logo.png?v=13" as="image" fetchpriority="high">
   <link rel="preload" href="vendor/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="vendor/fonts/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="vendor/fonts/barlow-600.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/app.css?v=15">
-  <link rel="modulepreload" href="js/app.js?v=17">
+  <link rel="stylesheet" href="css/app.css?v=18">
+  <link rel="modulepreload" href="js/app.js?v=18">
   <link rel="modulepreload" href="js/store.js">
   <link rel="modulepreload" href="js/util.js">
   <link rel="modulepreload" href="js/attendance.js">
-  <link rel="modulepreload" href="js/report.js">
-  <link rel="modulepreload" href="js/demo.js">
-  <link rel="modulepreload" href="js/excel.js">
-  <link rel="modulepreload" href="js/scan.js?v=13">
-  <link rel="modulepreload" href="js/ui.js?v=17">
+  <link rel="modulepreload" href="js/ui.js">
 </head>
 <body>
   <div class="shell">
@@ -88,14 +74,12 @@
         <div class="spacer"></div>
         <div class="clock" id="clock" aria-live="off"></div>
       </header>
-      <main class="page" id="view" tabindex="-1"></main>
+      <main class="page" id="view" tabindex="-1"><div class="boot-loader panel"><div class="empty"><strong>Memuat Vano Gym...</strong><p class="muted">Menyiapkan tampilan.</p></div></div></main>
     </div>
   </div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="dlg"></dialog>
-  <script src="vendor/qrcode.js" defer></script>
-  <script src="vendor/jsqr.min.js" defer></script>
-  <script type="module" src="js/app.js?v=17"></script>
+  <script type="module" src="js/app.js?v=18"></script>
   <noscript>Aplikasi ini membutuhkan JavaScript.</noscript>
 </body>
 </html>
