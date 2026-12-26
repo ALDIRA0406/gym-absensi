@@ -22,8 +22,9 @@ import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng, loadQrLib,
   avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
-  receiptCardCanvas, receiptCardBlob, downloadReceiptPng, beep, resizePhoto,
-} from './ui.js?v=22';
+  receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
+  beep, resizePhoto,
+} from './ui.js?v=23';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -283,8 +284,8 @@ function openWaShareDialog({
     }
   };
 
-  $('#wa-dl', dlg)?.addEventListener('click', () => {
-    try { downloadPng(); toast(`Gambar ${fileName} diunduh.`); }
+  $('#wa-dl', dlg)?.addEventListener('click', async () => {
+    try { await downloadPng(); toast(`Gambar ${fileName} diunduh.`); }
     catch (err) { toast(err.message); }
   });
 
@@ -301,7 +302,7 @@ function openWaShareDialog({
       return;
     }
     try {
-      downloadPng();
+      await downloadPng();
       toast(`Salin foto dibatasi browser; gambar ${fileName} langsung diunduh.`);
     } catch (err) {
       toast(err.message || `Gagal menyiapkan gambar ${itemLabel}.`);
@@ -349,7 +350,7 @@ function openWaShareDialog({
     }
     if (!copied) {
       try {
-        downloadPng();
+        await downloadPng();
         downloaded = true;
       } catch { /* abaikan */ }
     }
@@ -403,6 +404,43 @@ async function openMemberWaDialog(m, initialMode = 'auto', onPhoneSaved = null) 
     fileName: `QR-${m.code}.png`,
     buildBlob: () => qrCardBlob(m, cardOpts),
     downloadPng: () => downloadQrPng(m, cardOpts),
+  });
+}
+
+async function openCardPassWaDialog(m, { layout = 'cr80', includeBack = true } = {}, onPhoneSaved = null) {
+  await loadQrLib();
+  const d = getDb();
+  const gymName = d.settings.gymName || 'Vano Gym';
+  const passOpts = { settings: d.settings, layout, includeBack };
+  let previewUrl = '';
+  let cardErr = '';
+  try {
+    const canvas = await memberCardPassCanvas(m, passOpts);
+    previewUrl = canvas.toDataURL('image/png');
+  } catch (err) {
+    cardErr = err.message || 'Kartu member belum siap.';
+  }
+
+  const modeTag = layout === 'portrait' ? 'Potret' : includeBack ? 'KTP 2 Sisi' : 'KTP Depan';
+  openWaShareDialog({
+    title: 'Kirim Kartu Member ke WA',
+    previewUrl,
+    previewAlt: `Kartu Member ${m.code}`,
+    previewErr: cardErr,
+    previewCaption: `Kartu Member (${modeTag}) siap kirim`,
+    shareTitle: `Kartu Member ${m.name}`,
+    itemLabel: 'kartu member',
+    member: m,
+    onPhoneSaved,
+    templates: [
+      { id: 'card', label: 'Kartu Member', build: () => buildMemberWaMessage(m, gymName, new Date(), 'card') },
+      { id: 'reminder', label: 'Pengingat Perpanjang', build: () => buildMemberWaMessage(m, gymName, new Date(), 'reminder') },
+    ],
+    initialTemplateId: 'card',
+    defaultMessage: buildMemberWaMessage(m, gymName, new Date(), 'card'),
+    fileName: `Kartu-${m.code}.png`,
+    buildBlob: () => memberCardPassBlob(m, passOpts),
+    downloadPng: () => downloadMemberCardPng(m, passOpts),
   });
 }
 
@@ -502,7 +540,7 @@ function openCardPrintDialog(member, onPhoneSaved = null) {
   });
   $('#wa-print-card', dlg)?.addEventListener('click', () => {
     dlg.close();
-    openMemberWaDialog(member, needsWaReminder(member).need ? 'reminder' : 'auto', onPhoneSaved);
+    openCardPassWaDialog(member, { layout, includeBack }, onPhoneSaved);
   });
   $('#do-print-card', dlg)?.addEventListener('click', () => {
     printStageHtml(renderCard());

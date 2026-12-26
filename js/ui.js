@@ -165,6 +165,92 @@ function triggerCanvasDownload(canvas, fileName) {
   a.remove();
 }
 
+function loadOptionalImage(src, timeoutMs = 1500) {
+  if (!src || typeof Image !== 'function') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => { clearTimeout(timer); finish(img); };
+    img.onerror = () => { clearTimeout(timer); finish(null); };
+    img.src = src;
+  });
+}
+
+function drawQrModules(ctx, payload, x, y, boxSize, label = '') {
+  const qr = globalThis.qrcode(0, 'M');
+  qr.addData(payload);
+  qr.make();
+  const n = qr.getModuleCount();
+  const quiet = 3;
+  const labelSpace = label ? 26 : 0;
+  const avail = boxSize - labelSpace - 16;
+  const scale = Math.max(3, Math.floor(avail / (n + quiet * 2)));
+  const qrDraw = n * scale;
+  drawRoundRect(ctx, x, y, boxSize, boxSize, 10, '#ffffff', '#d9d0c3');
+  const ox = Math.round(x + (boxSize - qrDraw) / 2);
+  const oy = Math.round(y + (boxSize - labelSpace - qrDraw) / 2);
+  ctx.fillStyle = '#000000';
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (qr.isDark(r, c)) ctx.fillRect(ox + c * scale, oy + r * scale, scale, scale);
+    }
+  }
+  if (label) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#5f564c';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText(label, x + boxSize / 2, y + boxSize - 14, boxSize - 16);
+  }
+}
+
+function drawWrappedLines(ctx, text, x, y, maxW, lineH) {
+  const words = String(text || '').split(/\s+/);
+  let line = '';
+  let curY = y;
+  for (const w of words) {
+    const cand = line ? `${line} ${w}` : w;
+    if (ctx.measureText(cand).width > maxW && line) {
+      ctx.fillText(line, x, curY);
+      line = w;
+      curY += lineH;
+    } else {
+      line = cand;
+    }
+  }
+  if (line) {
+    ctx.fillText(line, x, curY);
+    curY += lineH;
+  }
+  return curY;
+}
+
+function drawMemberAvatarOnCanvas(ctx, photoImg, member, x, y, size) {
+  if (photoImg && photoImg.width > 0 && photoImg.height > 0) {
+    ctx.save();
+    drawRoundRect(ctx, x, y, size, size, 12, '#1f1b16', '#d9d0c3');
+    ctx.clip();
+    const scale = Math.max(size / photoImg.width, size / photoImg.height);
+    const dw = photoImg.width * scale;
+    const dh = photoImg.height * scale;
+    ctx.drawImage(photoImg, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh);
+    ctx.restore();
+    return;
+  }
+  drawRoundRect(ctx, x, y, size, size, 12, '#233242', '#3a4a5e');
+  ctx.fillStyle = '#d9a45b';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold ${Math.round(size * 0.36)}px sans-serif`;
+  ctx.fillText(initials(member?.name), x + size / 2, y + size / 2 + 1);
+}
+
 function drawRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle) {
   const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
@@ -287,6 +373,11 @@ export function buildMemberWaMessage(member, gymName = 'Vano Gym', now = new Dat
   const st = membershipState(member, now);
   const endStr = memberBoundaryLabel(member.endAt, member.end);
   const startStr = memberBoundaryLabel(member.startAt, member.start);
+
+  if (mode === 'card') {
+    const validText = startStr !== '—' && endStr !== '—' ? `${startStr} s.d. ${endStr}` : endStr !== '—' ? `s.d. ${endStr}` : 'Sesuai status aktif';
+    return `Halo *${member.name}*,\n\nBerikut kartu member resmi *${gym}* Anda (kode *${member.code}*).\n• Paket: *${plan}*\n• Masa aktif: *${validText}*\n\nSimpan gambar kartu member terlampir di HP Anda untuk scan masuk & keluar gym. Terima kasih!`;
+  }
 
   if (mode === 'reminder') {
     let remLine = `Status ${planPhrase} Anda aktif s.d. *${endStr}*. Jangan lupa perpanjang tepat waktu agar latihan tetap lancar.`;
@@ -720,4 +811,238 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
     </div>`;
 
   return `<div class="pro-id-sheet">${front}${back}</div>`;
+}
+
+/** Bangun canvas gambar PNG Kartu Member Resmi sesuai layout Cetak Kartu Member (CR80 KTP 2-sisi/depan atau Potret). */
+export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr80', includeBack = true } = {}) {
+  if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');
+  const gymName = settings.gymName || 'Vano Gym';
+  const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : 'Sesuai jam operasional';
+  const plan = planLabel(member);
+  const startStr = memberBoundaryLabel(member.startAt, member.start);
+  const endStr = memberBoundaryLabel(member.endAt, member.end);
+  const regStr = member.createdAt ? fmtDate(new Date(member.createdAt)) : '—';
+  const payload = qrPayload(member);
+  const [photoImg, iconImg] = await Promise.all([
+    loadOptionalImage(member.photo || ''),
+    loadOptionalImage('img/icon-180.png?v=13'),
+  ]);
+
+  const c = document.createElement('canvas');
+  const drawCardHeader = (ctx, x, y, w, h, title, sub, badge) => {
+    ctx.save();
+    drawRoundRect(ctx, x, y, w, h + 14, 14, '#171411', null);
+    ctx.fillStyle = '#171411';
+    ctx.fillRect(x, y + h - 14, w, 14);
+    ctx.fillStyle = '#c78a2b';
+    ctx.fillRect(x, y + h - 4, w, 4);
+    let tx = x + 22;
+    if (iconImg && iconImg.width > 0) {
+      ctx.drawImage(iconImg, tx, y + (h - 38) / 2, 38, 38);
+      tx += 50;
+    }
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 21px sans-serif';
+    ctx.fillText(title, tx, y + h * 0.37, w - (tx - x) - 130);
+    ctx.fillStyle = '#d7ccbc';
+    ctx.font = '600 12.5px sans-serif';
+    ctx.fillText(sub, tx, y + h * 0.70, w - (tx - x) - 130);
+    if (badge) {
+      drawRoundRect(ctx, x + w - 118, y + (h - 28) / 2, 96, 28, 14, '#2a2219', '#c78a2b');
+      ctx.fillStyle = '#f5d08a';
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(badge, x + w - 70, y + h / 2);
+    }
+    ctx.restore();
+  };
+
+  if (layout === 'portrait') {
+    const W = 560;
+    const H = 740;
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, W, H);
+    drawRoundRect(ctx, 16, 16, W - 32, H - 32, 16, '#ffffff', '#d4cec3');
+    drawCardHeader(ctx, 16, 16, W - 32, 80, gymName, 'KARTU MEMBER RESMI', 'MEMBER');
+
+    drawMemberAvatarOnCanvas(ctx, photoImg, member, 40, 118, 86);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#171411';
+    ctx.font = 'bold 23px sans-serif';
+    ctx.fillText(member.name || '—', 142, 138, W - 180);
+
+    drawRoundRect(ctx, 142, 158, 134, 28, 6, '#f3eee6', '#d8cfc2');
+    ctx.fillStyle = '#171411';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(member.code || '—', 209, 172, 124);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#5f564c';
+    ctx.font = '600 15px sans-serif';
+    ctx.fillText(`Paket: ${plan}`, 142, 200, W - 180);
+
+    drawQrModules(ctx, payload, (W - 290) / 2, 232, 290, 'SCAN SAAT MASUK & KELUAR');
+
+    const colW = (W - 96) / 2;
+    drawRoundRect(ctx, 40, 546, colW, 74, 10, '#faf8f4', '#e3dbcf');
+    drawRoundRect(ctx, 56 + colW, 546, colW, 74, 10, '#faf8f4', '#e3dbcf');
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#6f665a';
+    ctx.font = '600 12.5px sans-serif';
+    ctx.fillText('Mulai Aktif', 54, 568);
+    ctx.fillText('Berlaku s.d.', 70 + colW, 568);
+    ctx.fillStyle = '#171411';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.fillText(startStr, 54, 594, colW - 26);
+    ctx.fillText(endStr, 70 + colW, 594, colW - 26);
+
+    ctx.strokeStyle = '#e3dbcf';
+    ctx.beginPath();
+    ctx.moveTo(40, 650);
+    ctx.lineTo(W - 40, 650);
+    ctx.stroke();
+    ctx.fillStyle = '#6f665a';
+    ctx.font = '500 13.5px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Terdaftar: ${regStr}`, 40, 680, 220);
+    ctx.textAlign = 'right';
+    ctx.fillText(`Buka: ${hours}`, W - 40, 680, 260);
+    return c;
+  }
+
+  // CR80 Kartu Dompet (KTP 85.6 x 54mm -> 760 x 458 px per sisi)
+  const W = 760;
+  const pad = 18;
+  const cardW = W - pad * 2;
+  const frontH = 446;
+  const gapH = 46;
+  const backH = 384;
+  const H = pad * 2 + frontH + (includeBack ? gapH + backH : 0);
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+
+  // Sisi Depan CR80
+  drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#ffffff', '#d4cec3');
+  drawCardHeader(ctx, pad, pad, cardW, 78, gymName, 'OFFICIAL MEMBER PASS', 'QR PASS');
+
+  const bx = pad + 26;
+  const by = pad + 104;
+  drawMemberAvatarOnCanvas(ctx, photoImg, member, bx, by, 88);
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#171411';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(member.name || '—', bx + 106, by + 24, 290);
+
+  drawRoundRect(ctx, bx + 106, by + 46, 134, 30, 7, '#f3eee6', '#d8cfc2');
+  ctx.fillStyle = '#171411';
+  ctx.font = 'bold 15px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(member.code || '—', bx + 173, by + 61, 122);
+
+  const infoRows = [
+    ['Paket', plan],
+    ['Berlaku s.d.', endStr],
+    ['Terdaftar', regStr],
+  ];
+  let iy = by + 124;
+  for (const [k, v] of infoRows) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#6f665a';
+    ctx.font = '600 15px sans-serif';
+    ctx.fillText(k, bx, iy, 118);
+    ctx.fillStyle = '#171411';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText(v, bx + 124, iy, 286);
+    ctx.strokeStyle = '#efe9df';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(bx, iy + 22);
+    ctx.lineTo(bx + 402, iy + 22);
+    ctx.stroke();
+    iy += 48;
+  }
+
+  drawQrModules(ctx, payload, pad + cardW - 266, by + 4, 240, 'SCAN QR');
+
+  if (!includeBack) return c;
+
+  // Garis Lipat / Potong
+  const cutY = pad + frontH + gapH / 2;
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  ctx.strokeStyle = '#bfb4a4';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(pad + 12, cutY);
+  ctx.lineTo(pad + cardW - 12, cutY);
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(W / 2 - 175, cutY - 11, 350, 22);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#6f665a';
+  ctx.font = '600 12px sans-serif';
+  ctx.fillText('✂ Lipat / potong pada garis ini untuk laminating', W / 2, cutY);
+
+  // Sisi Belakang CR80
+  const backY = pad + frontH + gapH;
+  drawRoundRect(ctx, pad, backY, cardW, backH, 16, '#ffffff', '#d4cec3');
+  drawCardHeader(ctx, pad, backY, cardW, 66, 'TATA TERTIB & INFO MEMBER', gymName, '');
+
+  const rules = [
+    '• Wajib scan kode QR ini di meja depan saat masuk maupun keluar gym.',
+    '• Masa aktif paket dihitung presisi 24 jam/hari sesuai waktu daftar atau perpanjangan.',
+    '• Kartu bersifat pribadi dan tidak dapat dipindahtangankan ke orang lain.',
+    '• Jika kartu hilang, segera hubungi kasir untuk menonaktifkan & mengganti kode QR.',
+  ];
+  let ry = backY + 98;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#241e18';
+  ctx.font = '500 15.5px sans-serif';
+  for (const rule of rules) {
+    ry = drawWrappedLines(ctx, rule, pad + 28, ry, cardW - 56, 23);
+    ry += 8;
+  }
+
+  ctx.strokeStyle = '#e3dbcf';
+  ctx.beginPath();
+  ctx.moveTo(pad + 28, backY + backH - 46);
+  ctx.lineTo(pad + cardW - 28, backY + backH - 46);
+  ctx.stroke();
+  ctx.fillStyle = '#5f564c';
+  ctx.font = '600 14px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Jam buka: ${hours}`, pad + 28, backY + backH - 22, 420);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#171411';
+  ctx.fillText(`ID: ${member.code || '—'}`, pad + cardW - 28, backY + backH - 22, 200);
+
+  return c;
+}
+
+/** Konversi Kartu Member Resmi menjadi Blob PNG. */
+export async function memberCardPassBlob(member, opts = {}) {
+  const c = await memberCardPassCanvas(member, opts);
+  return canvasToPngBlob(c);
+}
+
+/** Unduh gambar PNG Kartu Member Resmi siap kirim atau laminating. */
+export async function downloadMemberCardPng(member, opts = {}) {
+  const c = await memberCardPassCanvas(member, opts);
+  triggerCanvasDownload(c, `Kartu-${member.code}.png`);
 }

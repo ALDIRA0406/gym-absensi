@@ -16,6 +16,7 @@ const UI = await import('../js/ui.js');
 
 let passed = 0;
 const t = (name, fn) => { try { fn(); passed++; console.log('  ok  ', name); } catch (e) { console.error('  GAGAL', name, '\n', e); process.exitCode = 1; } };
+const tAsync = async (name, fn) => { try { await fn(); passed++; console.log('  ok  ', name); } catch (e) { console.error('  GAGAL', name, '\n', e); process.exitCode = 1; } };
 const at = (h, m = 0, s = 0, day = 24) => new Date(2026, 11, day, h, m, s);
 
 load(); resetAll();
@@ -345,6 +346,53 @@ t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
     assert.ok(drawnTexts.includes('LUNAS'));
     assert.ok(drawnTexts.includes('INV-ABC123'));
     assert.ok(drawnTexts.some((s) => /Rp\s?1\.000\.000/.test(s)));
+  } finally {
+    globalThis.document = origDocument;
+  }
+});
+
+await tAsync('kartu member CR80/potret dapat dirender menjadi PNG siap kirim ke WA', async () => {
+  globalThis.qrcode = () => ({
+    addData() {}, make() {}, getModuleCount: () => 21, isDark: (r, c) => (r + c) % 2 === 0,
+  });
+  const m = getDb().members[0] || mk('Syifa Card', { planId: 'p-harian' });
+  const settings = { gymName: 'Vano Gym', openTime: '06:00', closeTime: '22:00' };
+  const msgCard = UI.buildMemberWaMessage(m, 'Vano Gym', new Date(2026, 11, 26, 20, 0), 'card');
+  assert.match(msgCard, /kartu member resmi/i);
+
+  const drawn = [];
+  const origDocument = globalThis.document;
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      return {
+        width: 0,
+        height: 0,
+        getContext() {
+          return {
+            fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left', textBaseline: 'alphabetic',
+            save() {}, restore() {}, clip() {}, drawImage() {}, setLineDash() {},
+            measureText(txt) { return { width: String(txt).length * 8 }; },
+            fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {},
+            closePath() {}, fill() {}, stroke() {},
+            fillText(txt) { drawn.push(String(txt)); },
+          };
+        },
+      };
+    },
+  };
+  try {
+    const cr80 = await UI.memberCardPassCanvas(m, { settings, layout: 'cr80', includeBack: true });
+    assert.equal(cr80.width, 760);
+    assert.ok(cr80.height > 850);
+    assert.ok(drawn.includes('OFFICIAL MEMBER PASS'));
+    assert.ok(drawn.includes('TATA TERTIB & INFO MEMBER'));
+    assert.ok(drawn.includes('QR PASS'));
+
+    const port = await UI.memberCardPassCanvas(m, { settings, layout: 'portrait', includeBack: false });
+    assert.equal(port.width, 560);
+    assert.equal(port.height, 740);
+    assert.ok(drawn.includes('KARTU MEMBER RESMI'));
   } finally {
     globalThis.document = origDocument;
   }
