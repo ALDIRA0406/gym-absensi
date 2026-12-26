@@ -301,21 +301,32 @@ function hydrateSnapshot(snap, user = null) {
   notify();
 }
 
-async function apiFetch(route, { method = 'GET', body = null, query = null } = {}) {
+async function apiFetch(route, { method = 'GET', body = null, query = null, timeoutMs = 12000 } = {}) {
   const url = new URL('api/index.php', location.href);
   url.searchParams.set('route', route);
   if (query) Object.entries(query).forEach(([k, v]) => url.searchParams.set(k, String(v)));
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl && timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
   const opts = {
     method,
     credentials: 'same-origin',
     cache: 'no-store',
     headers: { 'X-Requested-With': 'fetch' },
+    signal: ctrl?.signal,
   };
   if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(url.toString(), opts);
+  let res;
+  try {
+    res = await fetch(url.toString(), opts);
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error('Koneksi ke server lambat atau terputus. Coba lagi.');
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const ct = res.headers.get('content-type') || '';
   if (!ct.includes('application/json')) {
     const err = new Error('Server mengembalikan respons non-JSON.');
@@ -343,6 +354,7 @@ async function apiFetch(route, { method = 'GET', body = null, query = null } = {
 let syncTimer = null;
 let syncing = false;
 let syncHooksBound = false;
+let authEpoch = 0;
 
 export async function flushOfflineQueue() {
   if (!STORAGE_MODE.online || !STORAGE_MODE.user) return 0;
@@ -456,6 +468,7 @@ export async function initStorage() {
     return STORAGE_MODE;
   }
   const hasCachedSession = STORAGE_MODE.online && !!STORAGE_MODE.user;
+  const startEpoch = authEpoch;
   try {
     let st = null;
     if (typeof window !== 'undefined' && window.__earlyAuthPromise) {
@@ -471,10 +484,15 @@ export async function initStorage() {
         st = early.data;
       }
     }
-    if (!st) {
-      st = await apiFetch('auth_status');
+    if (!st && authEpoch === startEpoch) {
+      st = await apiFetch('auth_status', { timeoutMs: 8000 });
     }
-    if (typeof st.dbConfigured === 'boolean') {
+    if (authEpoch !== startEpoch) return STORAGE_MODE;
+    if (st && typeof st.dbConfigured === 'boolean') {
+      const wasOnline = STORAGE_MODE.online;
+      const prevConfigured = STORAGE_MODE.dbConfigured;
+      const prevReady = STORAGE_MODE.dbReady;
+      const prevOwner = STORAGE_MODE.hasOwner;
       STORAGE_MODE.id = 'mysql';
       STORAGE_MODE.online = true;
       STORAGE_MODE.label = 'Online · Tersimpan di MySQL & sinkron otomatis';
@@ -492,6 +510,7 @@ export async function initStorage() {
           hydrateSnapshot(st.data, st.user);
         } else {
           const full = await apiFetch('state');
+          if (authEpoch !== startEpoch) return STORAGE_MODE;
           hydrateSnapshot(full.data, full.user);
         }
         startSyncLoop();
@@ -500,16 +519,23 @@ export async function initStorage() {
         try { ls().removeItem(CACHE_KEY); } catch { /* abaikan */ }
         db = defaultDb();
         STORAGE_MODE.rev = 0;
-        if (hasCachedSession) notify();
+        if (hasCachedSession || wasOnline !== STORAGE_MODE.online || prevConfigured !== STORAGE_MODE.dbConfigured || prevReady !== STORAGE_MODE.dbReady || prevOwner !== STORAGE_MODE.hasOwner) {
+          notify();
+        }
       }
       return STORAGE_MODE;
     }
   } catch (err) {
+    if (authEpoch !== startEpoch) return STORAGE_MODE;
     // Jika masih ada cache sesi online valid & hanya gangguan jaringan sementara, pertahankan UI agar kasir tetap bisa scan offline.
     if (hasCachedSession && !err?.nonJson) {
       STORAGE_MODE.syncError = 'Offline · memakai cache lokal';
       startSyncLoop();
       notify();
+      return STORAGE_MODE;
+    }
+    if (typeof location !== 'undefined' && location.hostname.endsWith('.infinityfreeapp.com') && !err?.nonJson) {
+      STORAGE_MODE.syncError = err?.message || 'Koneksi ke server lambat';
       return STORAGE_MODE;
     }
     // Tidak ada backend PHP -> mode lokal (demo/test)
@@ -523,7 +549,12 @@ export async function initStorage() {
 }
 
 export async function setupOwner({ name, email, password, gymName }) {
+  authEpoch += 1;
+  if (typeof window !== 'undefined') window.__earlyAuthPromise = null;
   const res = await apiFetch('setup_owner', { method: 'POST', body: { name, email, password, gymName } });
+  STORAGE_MODE.online = true;
+  STORAGE_MODE.dbConfigured = true;
+  STORAGE_MODE.dbReady = true;
   STORAGE_MODE.hasOwner = true;
   STORAGE_MODE.user = res.user;
   if (res.data) {
@@ -537,7 +568,13 @@ export async function setupOwner({ name, email, password, gymName }) {
 }
 
 export async function login({ email, password }) {
+  authEpoch += 1;
+  if (typeof window !== 'undefined') window.__earlyAuthPromise = null;
   const res = await apiFetch('login', { method: 'POST', body: { email, password } });
+  STORAGE_MODE.online = true;
+  STORAGE_MODE.dbConfigured = true;
+  STORAGE_MODE.dbReady = true;
+  STORAGE_MODE.hasOwner = true;
   STORAGE_MODE.user = res.user;
   if (res.data) {
     hydrateSnapshot(res.data, res.user);
@@ -551,6 +588,7 @@ export async function login({ email, password }) {
 }
 
 export async function logout() {
+  authEpoch += 1;
   stopSyncLoop();
   try { await apiFetch('logout', { method: 'POST', body: {} }); } catch { /* abaikan */ }
   saveUserHint(null);

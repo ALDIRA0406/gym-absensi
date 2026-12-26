@@ -27,23 +27,25 @@
         document.documentElement.classList.add('boot-auth');
       }
       if (location.protocol !== 'file:' && typeof fetch === 'function') {
+        var ac = typeof AbortController === 'function' ? new AbortController() : null;
+        var et = ac ? setTimeout(function() { ac.abort(); }, 8000) : null;
         window.__earlyAuthPromise = fetch('api/index.php?route=auth_status', {
           credentials: 'same-origin',
           cache: 'no-store',
-          headers: { 'X-Requested-With': 'fetch' }
+          headers: { 'X-Requested-With': 'fetch' },
+          signal: ac ? ac.signal : undefined
         }).then(function(r) {
+          if (et) clearTimeout(et);
           var ct = r.headers.get('content-type') || '';
           if (ct.indexOf('application/json') === -1) return { nonJson: true };
           if (!r.ok) return null;
           return r.json().then(function(d) { return { ok: true, data: d }; });
-        }).catch(function() { return null; });
+        }).catch(function() { if (et) clearTimeout(et); return null; });
       }
     } catch (e) {}
   </script>
-  <link rel="preload" href="img/logo.png?v=13" as="image" fetchpriority="high">
-  <link rel="preload" href="vendor/fonts/barlow-400.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/app.css?v=18">
-  <link rel="modulepreload" href="js/app.js?v=18">
+  <link rel="stylesheet" href="css/app.css?v=19">
+  <link rel="modulepreload" href="js/app.js?v=19">
   <link rel="modulepreload" href="js/store.js">
   <link rel="modulepreload" href="js/util.js">
   <link rel="modulepreload" href="js/attendance.js">
@@ -79,7 +81,16 @@
   </div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="dlg"></dialog>
-  <script type="module" src="js/app.js?v=18"></script>
+  <script type="module" src="js/app.js?v=19" onerror="window.__bootFail && window.__bootFail()"></script>
+  <script>
+    window.__bootFail = function() {
+      var box = document.querySelector('#view .boot-loader .empty');
+      if (box && !window.__appBooted) {
+        box.innerHTML = '<strong>Koneksi sedang lambat</strong><p class="muted">Skrip aplikasi belum selesai dimuat.</p><div class="row"><button class="btn primary" type="button" onclick="location.reload()">Muat ulang</button></div>';
+      }
+    };
+    setTimeout(function() { if (!window.__appBooted) window.__bootFail(); }, 8000);
+  </script>
   <noscript>Aplikasi ini membutuhkan JavaScript.</noscript>
 </body>
 </html>

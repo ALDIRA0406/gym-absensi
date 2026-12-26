@@ -32,7 +32,7 @@ let excelModPromise = null;
 const loadExcel = () => (excelModPromise ??= import('./excel.js'));
 let scanModPromise = null;
 let scanModLoaded = null;
-const loadScan = () => (scanModPromise ??= import('./scan.js?v=18').then((m) => (scanModLoaded = m)));
+const loadScan = () => (scanModPromise ??= import('./scan.js?v=19').then((m) => (scanModLoaded = m)));
 
 let view = $('#view');
 let leave = null; // dibersihkan saat pindah halaman
@@ -2277,6 +2277,10 @@ async function main() {
       if (booted) route();
       return;
     }
+    if (STORAGE_MODE.online && STORAGE_MODE.user && document.body.classList.contains('auth-mode') && booted) {
+      route();
+      return;
+    }
     updateChrome();
     if (onSyncView && !$('#dlg')?.open) {
       try { onSyncView(); } catch { /* abaikan */ }
@@ -2290,6 +2294,7 @@ async function main() {
   if (hasCache) {
     await route();
     booted = true;
+    window.__appBooted = true;
     initStorage().then(() => {
       if (!STORAGE_MODE.online) {
         autoCloseStale();
@@ -2299,8 +2304,27 @@ async function main() {
     return;
   }
 
+  if (location.hostname.endsWith('.infinityfreeapp.com')) {
+    STORAGE_MODE.id = 'mysql';
+    STORAGE_MODE.online = true;
+    STORAGE_MODE.label = 'Online · Tersimpan di MySQL & sinkron otomatis';
+    STORAGE_MODE.dbConfigured = true;
+    STORAGE_MODE.dbReady = true;
+    STORAGE_MODE.hasOwner = true;
+    STORAGE_MODE.user = null;
+    load();
+    await route();
+    booted = true;
+    window.__appBooted = true;
+    initStorage().then((st) => {
+      if (st.user || !st.online || !st.dbConfigured || !st.dbReady || !st.hasOwner) route();
+    }).catch(() => {});
+    return;
+  }
+
   await initStorage();
   booted = true;
+  window.__appBooted = true;
   if (!STORAGE_MODE.online) autoCloseStale();
   await route();
 }

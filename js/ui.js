@@ -85,7 +85,7 @@ export function loadQrLib() {
   if (typeof globalThis.qrcode === 'function') return Promise.resolve(globalThis.qrcode);
   qrLibPromise ??= new Promise((resolve, reject) => {
     const s = document.createElement('script');
-    s.src = 'vendor/qrcode.js?v=18';
+    s.src = 'vendor/qrcode.js?v=19';
     s.onload = () => resolve(globalThis.qrcode);
     s.onerror = () => { qrLibPromise = null; reject(new Error('Pustaka QR gagal dimuat.')); };
     document.head.appendChild(s);
