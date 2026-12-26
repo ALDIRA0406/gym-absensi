@@ -1158,12 +1158,17 @@
     @media print {
       @page {
         size: A4 portrait;
-        margin: 12mm;
+        margin: 10mm;
       }
       body {
         background: #fff !important;
         color: #111 !important;
-        font-size: 11.5pt;
+        font-size: 9.8pt;
+        line-height: 1.45;
+      }
+      .container {
+        max-width: 100% !important;
+        padding: 0 !important;
       }
       .topbar,
       .filter-bar,
@@ -1180,28 +1185,258 @@
         color: #fff !important;
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
-        padding: 22px 0;
+        padding: 18px 18px 20px;
+        border-radius: 12px;
+      }
+      .hero h1 {
+        font-size: 21pt;
+        margin-bottom: 8px;
+      }
+      .hero-lead {
+        font-size: 10.2pt;
+        margin-bottom: 12px;
       }
       .hero-grid {
-        grid-template-columns: 1.15fr 0.85fr;
-        gap: 18px;
+        grid-template-columns: 1.15fr 0.85fr !important;
+        gap: 16px;
+        align-items: start;
+      }
+      .hero-points {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px;
+        margin-bottom: 0;
+      }
+      .hero-points li {
+        padding: 8px 10px;
+        font-size: 8.8pt;
+      }
+      .hero-points strong {
+        font-size: 9.3pt;
+      }
+      .hero-showcase {
+        padding: 8px;
+      }
+      .hero-shot-caption {
+        font-size: 8.5pt;
+        padding-top: 6px;
+      }
+      .note-banner {
+        border-radius: 8px;
+        margin-top: 10px;
+        padding: 9px 12px;
+        font-size: 9.2pt;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
       }
       .section {
-        padding: 20px 0;
+        padding: 16px 0;
+      }
+      .section--white {
+        border-top: 0;
+        border-bottom: 0;
+      }
+      .section-head {
+        margin-bottom: 12px;
+        break-after: avoid;
+        page-break-after: avoid;
+      }
+      .section-head h2 {
+        font-size: 15.5pt;
+        margin-bottom: 4px;
+      }
+      .section-head p {
+        font-size: 9.6pt;
+      }
+      .problem-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 10px;
+      }
+      .problem-card {
+        padding: 11px 13px;
+      }
+      .problem-card h3 {
+        font-size: 10.5pt;
+        margin-bottom: 4px;
+      }
+      .problem-card p {
+        font-size: 8.9pt;
+      }
+      .flow-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .flow-step {
+        padding: 10px;
+      }
+      .flow-step h4 {
+        font-size: 9.8pt;
+      }
+      .flow-step p {
+        font-size: 8.6pt;
+      }
+      #tangkapan-layar {
+        break-before: page;
+        page-break-before: always;
       }
       .shot-card.is-hidden {
         display: flex !important;
       }
       .gallery-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px;
-      }
-      .pricing-grid {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         gap: 10px;
       }
+      .shot-body {
+        padding: 9px 11px 11px;
+      }
+      .shot-body h3 {
+        font-size: 10pt;
+        margin-bottom: 4px;
+      }
+      .shot-body p {
+        font-size: 8.6pt;
+      }
+      .shot-card[data-shot-idx="14"] {
+        grid-column: 1 / -1;
+        display: grid !important;
+        grid-template-columns: 200px 1fr;
+        align-items: stretch;
+      }
+      .shot-card[data-shot-idx="14"] .shot-media--mobile {
+        aspect-ratio: auto;
+        height: 100%;
+        min-height: 145px;
+        border-bottom: 0;
+        border-right: 1px solid var(--line);
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .shot-card[data-shot-idx="14"] .shot-media--mobile img {
+        max-height: 155px;
+      }
+      #rincian-teknis {
+        break-before: page;
+        page-break-before: always;
+      }
+      .spec-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 10px;
+      }
+      .spec-card {
+        padding: 12px 13px;
+      }
+      .spec-card h3 {
+        font-size: 10.6pt;
+        margin-bottom: 8px;
+      }
+      .spec-list {
+        font-size: 8.7pt;
+        padding-left: 15px;
+      }
+      .spec-list li {
+        margin-bottom: 4px;
+      }
+      .excel-box {
+        margin-top: 12px;
+        padding: 13px;
+      }
+      .excel-box h3 {
+        font-size: 11.5pt;
+      }
+      .excel-box > p {
+        font-size: 8.9pt;
+        margin-bottom: 9px;
+      }
       .sheets-grid {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 7px;
+      }
+      .sheet-item {
+        padding: 7px 9px;
+        font-size: 8.3pt;
+      }
+      .sheet-item strong {
+        font-size: 8.8pt;
+      }
+      #harga {
+        break-before: page;
+        page-break-before: always;
+      }
+      .pricing-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .price-card {
+        padding: 11px;
+      }
+      .price-total {
+        font-size: 14.5pt;
+      }
+      .price-rate,
+      .price-meta {
+        font-size: 8.3pt;
+      }
+      .selected-box {
+        padding: 12px 15px;
+        margin-bottom: 12px;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .selected-summary-title {
+        font-size: 12pt;
+      }
+      .selected-summary-note {
+        font-size: 8.7pt;
+      }
+      .scope-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 10px;
+      }
+      .scope-card {
+        padding: 12px 13px;
+      }
+      .scope-card h3 {
+        font-size: 10.6pt;
+        margin-bottom: 7px;
+      }
+      .scope-card ul {
+        font-size: 8.6pt;
+        padding-left: 15px;
+      }
+      .scope-card li {
+        margin-bottom: 4px;
+      }
+      .faq-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 9px;
+      }
+      .faq-item {
+        padding: 10px 12px;
+      }
+      .faq-item h3 {
+        font-size: 9.8pt;
+        margin-bottom: 4px;
+      }
+      .faq-item p {
+        font-size: 8.6pt;
+      }
+      .onboard-box {
+        padding: 14px;
+      }
+      .onboard-steps {
+        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+        gap: 9px;
+        margin-top: 10px;
+      }
+      .onboard-step {
+        padding: 10px;
+      }
+      .onboard-step strong {
+        font-size: 9.6pt;
+      }
+      .onboard-step p {
+        font-size: 8.5pt;
       }
       .shot-card,
       .problem-card,
@@ -1210,13 +1445,11 @@
       .faq-item,
       .scope-card,
       .excel-box,
-      .onboard-box {
+      .onboard-box,
+      .flow-step {
         break-inside: avoid;
+        page-break-inside: avoid;
         box-shadow: none !important;
-      }
-      .selected-box {
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
       }
     }
   </style>
