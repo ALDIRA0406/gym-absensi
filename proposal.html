@@ -2128,6 +2128,57 @@
       // Print PDF Buttons
       document.getElementById("btnPrintPdf").addEventListener("click", () => window.print());
       document.getElementById("btnPrintPdf2").addEventListener("click", () => window.print());
+
+      // Automatic retry & gentle sequential warm-up for shared-hosting parallel limits
+      function retryBrokenImage(img) {
+        const curSrc = img.getAttribute("src") || "";
+        if (!curSrc || curSrc.startsWith("data:")) return;
+        const base = (img.getAttribute("data-orig-src") || curSrc).split("?")[0];
+        img.setAttribute("data-orig-src", base);
+        const tries = Number(img.dataset.retryCount || "0");
+        if (tries >= 3) return;
+        img.dataset.retryCount = String(tries + 1);
+        setTimeout(() => {
+          img.src = base + "?r=" + (tries + 1);
+        }, (tries + 1) * 750);
+      }
+
+      const allImgs = Array.from(document.querySelectorAll("img"));
+      allImgs.forEach((img) => {
+        img.addEventListener("error", () => retryBrokenImage(img));
+        if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) {
+          retryBrokenImage(img);
+        }
+      });
+
+      // Gently preload lazy gallery cards 2 at a time after initial load to avoid burst timeouts
+      const lazyImgs = Array.from(document.querySelectorAll('#galleryGrid img[loading="lazy"]'));
+      if (lazyImgs.length && !lazyImgs[0].src.startsWith("data:")) {
+        window.addEventListener("load", () => {
+          let cursor = 0;
+          function loadNextPair() {
+            const batch = lazyImgs.slice(cursor, cursor + 2);
+            cursor += 2;
+            if (!batch.length) return;
+            Promise.all(
+              batch.map(
+                (img) =>
+                  new Promise((resolve) => {
+                    if (img.complete && img.naturalWidth > 0) return resolve();
+                    const done = () => resolve();
+                    img.addEventListener("load", done, { once: true });
+                    img.addEventListener("error", done, { once: true });
+                    img.loading = "eager";
+                    setTimeout(done, 4500);
+                  })
+              )
+            ).then(() => {
+              if (cursor < lazyImgs.length) setTimeout(loadNextPair, 120);
+            });
+          }
+          setTimeout(loadNextPair, 250);
+        });
+      }
     })();
   </script>
 </body>
