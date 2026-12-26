@@ -1,6 +1,6 @@
 // Helper tampilan: toast, dialog, QR SVG, avatar, chip status, bunyi.
 
-import { esc, initials, dayDiff, parseDateKey, fmtDate, fmtDateTimeShort, fmtRemMs, waPhone } from './util.js';
+import { esc, initials, dayDiff, parseDateKey, fmtDate, fmtDateTime, fmtDateTimeShort, fmtRemMs, waPhone, rupiah } from './util.js';
 import { findPlan } from './store.js';
 import { membershipState } from './attendance.js';
 
@@ -336,4 +336,203 @@ export async function resizePhoto(file, max = 240) {
   c.height = Math.round(bmp.height * scale);
   c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', 0.82);
+}
+
+/** Nomor referensi transaksi singkat dan konsisten untuk struk. */
+export function receiptRefCode(pay) {
+  const clean = String(pay?.id ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const tail = clean.slice(-6) || String(new Date(pay?.paidAt || Date.now()).getTime()).slice(-6);
+  return `INV-${tail.padStart(4, '0')}`;
+}
+
+/** Bangun HTML struk pembayaran profesional (mode termal 80mm atau kuitansi A4, selalu kontras terang). */
+export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 'Pembayaran', layout = 'thermal' } = {}) {
+  const t = new Date(pay.paidAt);
+  const gymName = settings.gymName || 'Vano Gym';
+  const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : '';
+  const ref = receiptRefCode(pay);
+  const memberName = member?.name || '—';
+  const memberCode = member?.code || '—';
+  const activePeriod = member && (member.endAt || member.end)
+    ? `${memberBoundaryLabel(member.startAt, member.start)} s.d. ${memberBoundaryLabel(member.endAt, member.end)}`
+    : '';
+  const isA4 = layout === 'a4';
+  const modeBadge = pay.method || 'Tunai';
+
+  if (isA4) {
+    return `
+      <div class="pro-receipt pro-receipt-a4">
+        <div class="pr-top">
+          <div class="pr-brand">
+            <img src="img/icon-180.png?v=13" alt="" width="40" height="40">
+            <div>
+              <strong>${esc(gymName)}</strong>
+              <span>Kuitansi Pembayaran Resmi${hours ? ` · Buka ${esc(hours)}` : ''}</span>
+            </div>
+          </div>
+          <div class="pr-status">
+            <span class="pr-badge-lunas">LUNAS</span>
+            <small>${esc(ref)}</small>
+          </div>
+        </div>
+        <div class="pr-meta-grid">
+          <div><span>No. Transaksi</span><b>${esc(ref)}</b></div>
+          <div><span>Tanggal &amp; Jam</span><b>${esc(fmtDateTime(t))}</b></div>
+          <div><span>Nama Member</span><b>${esc(memberName)} (${esc(memberCode)})</b></div>
+          <div><span>Petugas Kasir</span><b>${esc(pay.staff || '—')}</b></div>
+        </div>
+        <table class="pr-table">
+          <thead><tr><th>Keterangan</th><th>Metode</th><th class="r">Subtotal</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>
+                <b>${esc(pay.planName || 'Keanggotaan')}</b> · ${esc(kindLabel)}
+                ${activePeriod ? `<div class="pr-sub">Masa aktif: ${esc(activePeriod)}</div>` : ''}
+                ${pay.note ? `<div class="pr-sub">Catatan: ${esc(pay.note)}</div>` : ''}
+              </td>
+              <td>${esc(modeBadge)}</td>
+              <td class="r"><b>${esc(rupiah(pay.amount))}</b></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="pr-total-box">
+          <span>TOTAL PEMBAYARAN</span>
+          <strong>${esc(rupiah(pay.amount))}</strong>
+        </div>
+        <div class="pr-signs">
+          <div><span>Member / Pembayar</span><div class="pr-sign-line">${esc(memberName)}</div></div>
+          <div><span>Kasir / Admin</span><div class="pr-sign-line">${esc(pay.staff || 'Petugas')}</div></div>
+        </div>
+        <p class="pr-foot">Bukti pembayaran sah diterbitkan oleh sistem ${esc(gymName)}. Tunjukkan kartu QR member saat masuk dan keluar gym.</p>
+      </div>`;
+  }
+
+  return `
+    <div class="pro-receipt pro-receipt-thermal">
+      <div class="pr-center">
+        <img src="img/icon-180.png?v=13" alt="" width="34" height="34">
+        <strong>${esc(gymName)}</strong>
+        <span class="pr-subtitle">BUKTI PEMBAYARAN RESMI</span>
+        ${hours ? `<small>Jam buka: ${esc(hours)}</small>` : ''}
+      </div>
+      <div class="pr-divider"></div>
+      <div class="pr-kv">
+        <span>No. Struk</span><b>${esc(ref)}</b>
+        <span>Tanggal</span><b>${esc(fmtDateTime(t))}</b>
+        <span>Kasir</span><b>${esc(pay.staff || '—')}</b>
+        <span>Status</span><b><span class="pr-badge-lunas sm">LUNAS</span></b>
+      </div>
+      <div class="pr-divider"></div>
+      <div class="pr-kv">
+        <span>Member</span><b>${esc(memberName)}</b>
+        <span>Kode ID</span><b>${esc(memberCode)}</b>
+        <span>Paket</span><b>${esc(pay.planName || '—')}</b>
+        <span>Jenis</span><b>${esc(kindLabel)}</b>
+        ${activePeriod ? `<span>Masa Aktif</span><b>${esc(activePeriod)}</b>` : ''}
+        <span>Metode</span><b>${esc(modeBadge)}</b>
+        ${pay.note ? `<span>Catatan</span><b>${esc(pay.note)}</b>` : ''}
+      </div>
+      <div class="pr-total-box">
+        <span>TOTAL BAYAR</span>
+        <strong>${esc(rupiah(pay.amount))}</strong>
+      </div>
+      <p class="pr-foot">Simpan struk ini sebagai bukti sah. Scan kartu QR Anda saat masuk &amp; keluar gym. Terima kasih!</p>
+    </div>`;
+}
+
+/** Bangun HTML kartu member profesional (CR80 ukuran KTP/ATM 2-sisi atau Kartu Besar Potret). */
+export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80', includeBack = true } = {}) {
+  const gymName = settings.gymName || 'Vano Gym';
+  const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : 'Sesuai jam operasional';
+  const plan = planLabel(member);
+  const startStr = memberBoundaryLabel(member.startAt, member.start);
+  const endStr = memberBoundaryLabel(member.endAt, member.end);
+  const regStr = member.createdAt ? fmtDate(new Date(member.createdAt)) : '—';
+  const av = member.photo
+    ? `<img class="pic-avatar" src="${esc(member.photo)}" alt="Foto ${esc(member.name)}">`
+    : `<div class="pic-avatar pic-initials">${esc(initials(member.name))}</div>`;
+
+  if (layout === 'portrait') {
+    return `
+      <div class="pro-id-portrait">
+        <div class="pic-head">
+          <div class="pic-brand">
+            <img src="img/icon-180.png?v=13" alt="" width="28" height="28">
+            <div><strong>${esc(gymName)}</strong><span>KARTU MEMBER RESMI</span></div>
+          </div>
+          <span class="pic-pill">MEMBER</span>
+        </div>
+        <div class="pic-accent"></div>
+        <div class="pic-portrait-body">
+          <div class="pic-member-row">
+            ${av}
+            <div class="pic-member-meta">
+              <b>${esc(member.name)}</b>
+              <span class="pic-code-chip">${esc(member.code)}</span>
+              <small>Paket: <b>${esc(plan)}</b></small>
+            </div>
+          </div>
+          <div class="pic-qr-wrap">${qrSvg(qrPayload(member))}<span>SCAN SAAT MASUK &amp; KELUAR</span></div>
+          <div class="pic-dates">
+            <div><span>Mulai Aktif</span><b>${esc(startStr)}</b></div>
+            <div><span>Berlaku s.d.</span><b>${esc(endStr)}</b></div>
+          </div>
+        </div>
+        <div class="pic-foot"><span>Terdaftar: ${esc(regStr)}</span><span>Buka: ${esc(hours)}</span></div>
+      </div>`;
+  }
+
+  const front = `
+    <div class="pro-id-card pro-id-front">
+      <div class="pic-head">
+        <div class="pic-brand">
+          <img src="img/icon-180.png?v=13" alt="" width="24" height="24">
+          <div><strong>${esc(gymName)}</strong><span>OFFICIAL MEMBER PASS</span></div>
+        </div>
+        <span class="pic-pill">QR PASS</span>
+      </div>
+      <div class="pic-accent"></div>
+      <div class="pic-cr-body">
+        <div class="pic-cr-left">
+          <div class="pic-member-row">
+            ${av}
+            <div class="pic-member-meta">
+              <b>${esc(member.name)}</b>
+              <span class="pic-code-chip">${esc(member.code)}</span>
+            </div>
+          </div>
+          <div class="pic-cr-info">
+            <div><span>Paket</span><b>${esc(plan)}</b></div>
+            <div><span>Berlaku s.d.</span><b>${esc(endStr)}</b></div>
+            <div><span>Terdaftar</span><b>${esc(regStr)}</b></div>
+          </div>
+        </div>
+        <div class="pic-qr-wrap sm">${qrSvg(qrPayload(member))}<span>SCAN QR</span></div>
+      </div>
+    </div>`;
+
+  if (!includeBack) return `<div class="pro-id-sheet">${front}</div>`;
+
+  const back = `
+    <div class="pro-id-cut">✂ Lipat / potong pada garis ini untuk laminating</div>
+    <div class="pro-id-card pro-id-back">
+      <div class="pic-head sm">
+        <div class="pic-brand"><strong>TATA TERTIB &amp; INFO MEMBER</strong><span>${esc(gymName)}</span></div>
+      </div>
+      <div class="pic-accent"></div>
+      <div class="pic-back-body">
+        <ul>
+          <li>Wajib scan kode QR ini di meja depan saat <b>masuk</b> maupun <b>keluar</b> gym.</li>
+          <li>Masa aktif paket dihitung presisi <b>24 jam/hari</b> sesuai waktu daftar atau perpanjangan.</li>
+          <li>Kartu bersifat pribadi dan tidak dapat dipindahtangankan ke orang lain.</li>
+          <li>Jika kartu hilang, segera hubungi kasir untuk menonaktifkan &amp; mengganti kode QR.</li>
+        </ul>
+        <div class="pic-back-foot">
+          <span>Jam buka: <b>${esc(hours)}</b></span>
+          <span>ID: <b>${esc(member.code)}</b></span>
+        </div>
+      </div>
+    </div>`;
+
+  return `<div class="pro-id-sheet">${front}${back}</div>`;
 }

@@ -21,7 +21,7 @@ import {
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng, loadQrLib,
   avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
-  beep, resizePhoto,
+  receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, beep, resizePhoto,
 } from './ui.js';
 
 let reportModPromise = null;
@@ -366,35 +366,119 @@ async function openMemberWaDialog(m, initialMode = 'auto', onPhoneSaved = null) 
   });
 }
 
+function printStageHtml(html) {
+  const stage = $('#print-stage');
+  if (!stage) return;
+  const cleanup = () => {
+    document.body.classList.remove('printing-stage');
+    stage.innerHTML = '';
+  };
+  cleanup();
+  stage.innerHTML = html;
+  document.body.classList.add('printing-stage');
+  window.addEventListener('afterprint', cleanup, { once: true });
+  try {
+    window.print();
+  } finally {
+    setTimeout(() => {
+      if (document.body.classList.contains('printing-stage') && document.hasFocus()) {
+        cleanup();
+      }
+    }, 600);
+  }
+}
+
+function openCardPrintDialog(member) {
+  const d = getDb();
+  let layout = 'cr80';
+  let includeBack = true;
+
+  const renderCard = () => buildMemberCardPrintHtml(member, { settings: d.settings, layout, includeBack });
+
+  const dlg = openDialog(
+    `<h2>Cetak Kartu Member</h2>
+     <div class="seg" role="group" aria-label="Ukuran kartu" style="display:grid;grid-template-columns:1fr 1fr;width:100%">
+       <button type="button" data-card-layout="cr80" aria-pressed="true">Kartu Dompet (KTP)</button>
+       <button type="button" data-card-layout="portrait" aria-pressed="false">Kartu Besar (Potret)</button>
+     </div>
+     <label class="check-inline" id="card-back-wrap"><input type="checkbox" id="card-back-chk" checked><span>Sertakan sisi belakang (Tata tertib &amp; garis lipat laminating)</span></label>
+     <div class="print-preview-wrap" id="card-print-preview">${renderCard()}</div>
+     <p class="hint" style="margin:0">Tips: di jendela cetak pilih <b>Save as PDF</b> atau printer, lalu aktifkan <b>Background graphics</b> jika header gelap belum muncul (otomatis 1 halaman rapi).</p>
+     <div class="dialog-actions">
+       <button class="btn" type="button" data-close>Tutup</button>
+       <button class="btn primary" type="button" id="do-print-card">Cetak / Simpan PDF</button>
+     </div>`,
+    (_fd, close) => close()
+  );
+
+  const backWrap = $('#card-back-wrap', dlg);
+  const backChk = $('#card-back-chk', dlg);
+  const prevEl = $('#card-print-preview', dlg);
+  const refresh = () => {
+    backWrap.hidden = layout !== 'cr80';
+    prevEl.innerHTML = renderCard();
+  };
+  $$('[data-card-layout]', dlg).forEach((b) => {
+    b.addEventListener('click', () => {
+      layout = b.dataset.cardLayout;
+      $$('[data-card-layout]', dlg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      refresh();
+    });
+  });
+  backChk?.addEventListener('change', () => {
+    includeBack = backChk.checked;
+    refresh();
+  });
+  $('#do-print-card', dlg)?.addEventListener('click', () => {
+    printStageHtml(renderCard());
+  });
+}
+
 function openReceiptDialog(pay, member) {
   const d = getDb();
   const t = new Date(pay.paidAt);
   const wa = member ? waPhone(member.phone) : '';
-  const summaryText = `Struk ${d.settings.gymName}\nTanggal: ${fmtDateTime(t)}\nMember: ${member?.name ?? '—'} (${member?.code ?? '—'})\nPaket: ${pay.planName || '—'} (${PAY_KIND_LABEL[pay.kind] ?? pay.kind})\nNominal: ${rupiah(pay.amount)} (${pay.method})\nKasir: ${pay.staff || '—'}`;
+  const ref = receiptRefCode(pay);
+  const kindLabel = PAY_KIND_LABEL[pay.kind] ?? pay.kind ?? 'Pembayaran';
+  const summaryText = `Struk ${d.settings.gymName}\nNo: ${ref}\nTanggal: ${fmtDateTime(t)}\nMember: ${member?.name ?? '—'} (${member?.code ?? '—'})\nPaket: ${pay.planName || '—'} (${kindLabel})\nNominal: ${rupiah(pay.amount)} (${pay.method || 'Tunai'}) · LUNAS\nKasir: ${pay.staff || '—'}${pay.note ? `\nCatatan: ${pay.note}` : ''}`;
+
+  let layout = 'thermal';
+  const renderReceipt = () => buildReceiptPrintHtml(pay, member, { settings: d.settings, kindLabel, layout });
+
   const dlg = openDialog(
     `<h2>Bukti Pembayaran</h2>
-     <div class="receipt">
-       <strong>${esc(d.settings.gymName)}</strong>
-       <span class="muted">${fmtDateTime(t)}</span>
-       <dl>
-         <dt>Member</dt><dd>${esc(member?.name ?? '—')} (${esc(member?.code ?? '—')})</dd>
-         <dt>Paket</dt><dd>${esc(pay.planName || '—')} · ${esc(PAY_KIND_LABEL[pay.kind] ?? pay.kind)}</dd>
-         <dt>Nominal</dt><dd>${rupiah(pay.amount)}</dd>
-         <dt>Metode</dt><dd>${esc(pay.method || 'Tunai')}</dd>
-         <dt>Kasir</dt><dd>${esc(pay.staff || '—')}</dd>
-         ${pay.note ? `<dt>Catatan</dt><dd>${esc(pay.note)}</dd>` : ''}
-       </dl>
+     <div class="seg" role="group" aria-label="Format struk" style="display:grid;grid-template-columns:1fr 1fr;width:100%">
+       <button type="button" data-rec-layout="thermal" aria-pressed="true">Struk Kasir (80mm)</button>
+       <button type="button" data-rec-layout="a4" aria-pressed="false">Kuitansi Resmi (A4)</button>
      </div>
+     <div class="print-preview-wrap" id="rec-print-preview">${renderReceipt()}</div>
      <div class="dialog-actions">
        <button class="btn" type="button" data-close>Tutup</button>
+       <button class="btn" type="button" id="copy-receipt">Salin struk</button>
        ${wa ? `<a class="btn" href="https://wa.me/${wa}?text=${encodeURIComponent(summaryText)}" target="_blank" rel="noopener">Kirim WA</a>` : ''}
-       <button class="btn primary" type="button" id="print-receipt">Cetak struk</button>
+       <button class="btn primary" type="button" id="print-receipt">Cetak / Simpan PDF</button>
      </div>`,
     (_fd, close) => close()
   );
+
+  const prevEl = $('#rec-print-preview', dlg);
+  $$('[data-rec-layout]', dlg).forEach((b) => {
+    b.addEventListener('click', () => {
+      layout = b.dataset.recLayout;
+      $$('[data-rec-layout]', dlg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      prevEl.innerHTML = renderReceipt();
+    });
+  });
+  $('#copy-receipt', dlg)?.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard?.writeText(summaryText);
+      toast('Teks struk disalin.');
+    } catch {
+      toast('Gagal menyalin struk.');
+    }
+  });
   $('#print-receipt', dlg)?.addEventListener('click', () => {
-    document.body.classList.add('printing-receipt');
-    try { window.print(); } finally { setTimeout(() => document.body.classList.remove('printing-receipt'), 400); }
+    printStageHtml(renderReceipt());
   });
 }
 
@@ -1510,7 +1594,7 @@ async function viewMember(id, isStale = () => false) {
       </div>
     </div>`;
 
-  $('#print').addEventListener('click', () => window.print());
+  $('#print').addEventListener('click', () => openCardPrintDialog(m));
   $('#dl-qr').addEventListener('click', () => {
     try { downloadQrPng(m, { gymName: d.settings.gymName, subtitle: waCardSubtitle(m) }); toast(`Gambar QR-${m.code}.png diunduh.`); }
     catch (err) { toast(err.message); }

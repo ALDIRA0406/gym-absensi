@@ -283,6 +283,35 @@ t('pengingat WA, subtitle kartu QR, dan pesan presisi 24 jam', () => {
   assert.ok(url.startsWith('https://wa.me/6285611112222?text='));
   assert.equal(UI.buildMemberWaUrl('', msgSoon), '');
 });
+t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
+  globalThis.qrcode = (typeNumber, errLevel) => ({
+    addData() {}, make() {}, getModuleCount: () => 21, isDark: (r, c) => (r + c) % 2 === 0,
+  });
+  const m = getDb().members[0] || mk('Syifa Test', { planId: 'p-harian' });
+  const settings = { gymName: 'Vano Gym', openTime: '06:00', closeTime: '22:00' };
+  const cr80Html = UI.buildMemberCardPrintHtml(m, { settings, layout: 'cr80', includeBack: true });
+  assert.match(cr80Html, /pro-id-front/);
+  assert.match(cr80Html, /pro-id-back/);
+  assert.match(cr80Html, /TATA TERTIB/);
+  assert.match(cr80Html, /OFFICIAL MEMBER PASS/);
+
+  const portHtml = UI.buildMemberCardPrintHtml(m, { settings, layout: 'portrait', includeBack: false });
+  assert.match(portHtml, /pro-id-portrait/);
+  assert.match(portHtml, /KARTU MEMBER RESMI/);
+
+  const pay = { id: 'pay-9988abc123', paidAt: '2026-12-26T13:08:40Z', planName: 'Harian', amount: 1000000, method: 'QRIS', kind: 'new', staff: 'Ruben', note: 'Lunas' };
+  assert.equal(UI.receiptRefCode(pay), 'INV-ABC123');
+  const thHtml = UI.buildReceiptPrintHtml(pay, m, { settings, kindLabel: 'Daftar baru', layout: 'thermal' });
+  assert.match(thHtml, /pro-receipt-thermal/);
+  assert.match(thHtml, /INV-ABC123/);
+  assert.match(thHtml, /LUNAS/);
+  assert.match(thHtml, /Rp\s?1\.000\.000/);
+
+  const a4Html = UI.buildReceiptPrintHtml(pay, m, { settings, kindLabel: 'Daftar baru', layout: 'a4' });
+  assert.match(a4Html, /pro-receipt-a4/);
+  assert.match(a4Html, /Kuitansi Pembayaran Resmi/);
+  assert.match(a4Html, /Member \/ Pembayar/);
+});
 mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));
 

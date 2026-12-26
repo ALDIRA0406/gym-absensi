@@ -44,8 +44,8 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="css/app.css?v=19">
-  <link rel="modulepreload" href="js/app.js?v=19">
+  <link rel="stylesheet" href="css/app.css?v=20">
+  <link rel="modulepreload" href="js/app.js?v=20">
   <link rel="modulepreload" href="js/store.js">
   <link rel="modulepreload" href="js/util.js">
   <link rel="modulepreload" href="js/attendance.js">
@@ -81,7 +81,8 @@
   </div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="dlg"></dialog>
-  <script type="module" src="js/app.js?v=19" onerror="window.__bootFail && window.__bootFail()"></script>
+  <div id="print-stage" aria-hidden="true"></div>
+  <script type="module" src="js/app.js?v=20" onerror="window.__bootFail && window.__bootFail()"></script>
   <script>
     window.__bootFail = function() {
       var box = document.querySelector('#view .boot-loader .empty');
