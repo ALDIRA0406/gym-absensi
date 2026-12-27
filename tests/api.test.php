@@ -270,6 +270,13 @@ $prodSave = call_api('POST', 'products_save', [
 ]);
 ok('owner simpan daftar minuman berhasil', count($prodSave['data']['products']) === 2 && (int)$prodSave['data']['products'][0]['cost'] === 2500);
 
+// Tetapkan harga paket Harian (Fisit) = 40000 agar proteksi harga server untuk Staf ikut diuji
+$updatedPlans = array_map(
+  fn($pl) => $pl['id'] === 'p-harian' ? array_merge($pl, ['price' => 40000]) : $pl,
+  $prodSave['data']['plans']
+);
+call_api('POST', 'plans_save', ['plans' => $updatedPlans]);
+
 // Uji pembatasan akses & harga server sebagai akun staf (kasir@vanogym.test sudah aktif)
 login_as($pdo, 'kasir@vanogym.test', 'kasir123');
 
@@ -295,11 +302,15 @@ $staffSale = call_api('POST', 'sale_create', [
 $saleRec = $staffSale['data']['sales'][0] ?? null;
 $dailyPlanPrice = null;
 foreach ($staffSale['data']['plans'] as $pl) {
-  if ($pl['id'] === 'p-harian' || (int)$pl['days'] === 1) { $dailyPlanPrice = (int)$pl['price']; break; }
+  if (($pl['id'] === 'p-harian' || (int)$pl['days'] === 1) && $pl['price'] !== null) {
+    $dailyPlanPrice = (int)$pl['price'];
+    break;
+  }
 }
 $expectedTotal = 5 * 5000 + ($dailyPlanPrice ?? 1);
 ok('staf catat pesanan memakai harga resmi server & menyembunyikan modal/cost di snapshot staf',
   $saleRec && (int)$saleRec['totalAmount'] === $expectedTotal
+  && $expectedTotal === 65000
   && (int)$saleRec['totalCost'] === 0
   && (int)$staffSale['data']['products'][0]['cost'] === 0
   && count($staffSale['data']['expenses']) === 0
