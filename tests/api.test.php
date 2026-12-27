@@ -323,7 +323,7 @@ ok('staf ditolak menghapus transaksi kasir (403)', $staffDeniedDelSale);
 
 // Login kembali sebagai Owner untuk verifikasi HPP/modal asli, catatan pengeluaran, dan penghapusan
 login_as($pdo, 'owner@vanogym.test', 'rahasia123');
-$ownerSnap = call_api('GET', 'snapshot');
+$ownerSnap = call_api('GET', 'state');
 $ownerSale = $ownerSnap['data']['sales'][0] ?? null;
 ok('snapshot owner melihat modal/HPP asli transaksi staf', $ownerSale && (int)$ownerSale['totalCost'] === 12500);
 
