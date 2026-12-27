@@ -316,7 +316,7 @@ body.kiosk-mode .kiosk-bar { display: flex; }
 .prod-btn b, .prod-btn strong { display: block; font-size: .98rem; line-height: 1.25; padding-right: 36px; overflow-wrap: anywhere; }
 .prod-btn span { font-size: .88rem; color: var(--muted); font-weight: 600; }
 .prod-btn .prod-badge {
-  position: absolute; top: 8px; right: 8px; background: var(--accent); color: #fff;
+  position: absolute; top: 8px; right: 8px; background: var(--accent); color: var(--accent-ink);
   border-radius: 999px; padding: 1px 8px; font-size: .78rem; font-weight: 700;
 }
 .prod-btn--visit { background: var(--ok-bg); border-color: var(--ok); }

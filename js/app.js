@@ -1354,8 +1354,8 @@ function viewCashier() {
 
   const getDailyPlanPrice = () => {
     const d = getDb();
-    const p = (d.plans || []).find((x) => x.id === 'p-harian' || Number(x.days) === 1);
-    return p && p.price != null ? Math.max(0, Number(p.price) || 0) : null;
+    const p = (d.plans || []).find((x) => (x.id === 'p-harian' || Number(x.days) === 1) && x.price != null);
+    return p ? Math.max(0, Number(p.price) || 0) : null;
   };
 
   const syncCartWithDb = () => {
@@ -1437,13 +1437,13 @@ function viewCashier() {
         <section class="panel">
           <div class="panel-head">
             <h2>Keranjang Pesanan</h2>
-            <span class="muted">${totalItems} item</span>
+            <span class="muted" id="c-item-count">${totalItems} item</span>
           </div>
           <div class="panel-body" style="display:grid;gap:14px">
             ${cartEntries.length ? `
               <div class="cart-list">
                 ${cartEntries.map((it) => `
-                  <div class="cart-row">
+                  <div class="cart-row" data-cart-row="${esc(it.key)}">
                     <div class="cart-row-info">
                       <b>${esc(it.itemName)}${it.missing ? ' <span class="chip bad">Dihapus Owner</span>' : ''}</b>
                       <small>
@@ -1474,7 +1474,7 @@ function viewCashier() {
             <div class="cashier-total">
               <div>
                 <div class="muted" style="font-size:12px">Total bayar</div>
-                <b>${rupiah(totalCart)}</b>
+                <b id="c-total-amt">${rupiah(totalCart)}</b>
               </div>
               <div class="row">
                 ${cartEntries.length ? '<button type="button" class="btn" id="c-clear">Kosongkan</button>' : ''}
@@ -1641,15 +1641,40 @@ function viewCashier() {
 
   view.addEventListener('input', (e) => {
     if (e.target.id === 'c-note') { noteDraft = e.target.value; return; }
+    let changed = false;
     if (e.target.matches('[data-qty]')) {
       const cur = cart.get(e.target.dataset.qty);
-      if (cur && e.target.value !== '') cur.qty = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
-      return;
-    }
-    if (e.target.matches('[data-visit-price]')) {
+      if (cur && e.target.value !== '') {
+        cur.qty = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
+        changed = true;
+      }
+    } else if (e.target.matches('[data-visit-price]')) {
       const cur = cart.get('visit');
-      if (cur && e.target.value !== '') cur.unitPrice = Math.max(0, Math.round(Number(e.target.value) || 0));
+      if (cur && e.target.value !== '') {
+        cur.unitPrice = Math.max(0, Math.round(Number(e.target.value) || 0));
+        changed = true;
+      }
     }
+    if (!changed) return;
+    let sumAmt = 0;
+    let sumQty = 0;
+    for (const it of cart.values()) {
+      if (it.missing) continue;
+      const lineSub = it.qty * it.unitPrice;
+      sumAmt += lineSub;
+      sumQty += it.qty;
+      const rowEl = $(`[data-cart-row="${CSS.escape(it.key)}"] .cart-sub`);
+      if (rowEl) rowEl.textContent = rupiah(lineSub);
+      const badgeSel = it.key === 'visit'
+        ? '[data-add-visit] .prod-badge'
+        : `[data-add-prod="${CSS.escape(it.productId || '')}"] .prod-badge`;
+      const badgeEl = $(badgeSel);
+      if (badgeEl) badgeEl.textContent = `x${it.qty}`;
+    }
+    const cntEl = $('#c-item-count');
+    if (cntEl) cntEl.textContent = `${sumQty} item`;
+    const totEl = $('#c-total-amt');
+    if (totEl) totEl.textContent = rupiah(sumAmt);
   });
 }
 
@@ -2046,10 +2071,14 @@ async function viewMember(id, isStale = () => false) {
       confirmLabel: 'Buat ulang QR',
     });
     if (!ok) return;
-    if (STORAGE_MODE.online) await rotateMemberQrRemote(m.id);
-    else rotateMemberQrLocal(m.id);
-    toast('Kode QR diperbarui. Kartu lama kini nonaktif.');
-    route();
+    try {
+      if (STORAGE_MODE.online) await rotateMemberQrRemote(m.id);
+      else rotateMemberQrLocal(m.id);
+      toast('Kode QR diperbarui. Kartu lama kini nonaktif.');
+      route();
+    } catch (err) {
+      toast(`Gagal memperbarui QR: ${err.message || err}`, 5000);
+    }
   });
   if (isOwner) {
     $('#del-member')?.addEventListener('click', async () => {
@@ -2060,10 +2089,14 @@ async function viewMember(id, isStale = () => false) {
         confirmLabel: 'Ya, hapus permanen',
       });
       if (!ok) return;
-      if (STORAGE_MODE.online) await deleteMemberRemote(m.id);
-      else deleteMemberLocal(m.id);
-      toast(`Member ${m.name} dihapus.`);
-      location.hash = '#/members';
+      try {
+        if (STORAGE_MODE.online) await deleteMemberRemote(m.id);
+        else deleteMemberLocal(m.id);
+        toast(`Member ${m.name} dihapus.`);
+        location.hash = '#/members';
+      } catch (err) {
+        toast(`Gagal menghapus member: ${err.message || err}`, 5000);
+      }
     });
     $('#edit')?.addEventListener('click', () => {
       const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
@@ -2319,25 +2352,25 @@ async function viewReports(_arg, isStale = () => false) {
     <section class="panel" style="margin-top:20px">
       <div class="panel-head"><h2>Unduh Excel (.xlsx)</h2><span class="muted">Terbuka rapi di Microsoft Excel &amp; Google Sheets</span></div>
       <div class="panel-body" style="display:grid;gap:18px">
-        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-2)">
+        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)">
           <div>
             <strong>1. Laporan Kas Harian Bulanan (Senin–Minggu)</strong>
             <p class="muted" style="margin-top:4px">File terpisah berisi tanggal 1 s.d. akhir bulan pilihan Anda lengkap dengan subtotal mingguan (Senin–Minggu): Fisit, Daftar/Perpanjang Member, Jumlah (Qty) &amp; Omzet Minuman per item, Modal/Pengeluaran, dan Hasil Bersih memakai rumus otomatis.</p>
           </div>
           <div class="row">
             <label class="field" style="width:165px">Bulan<select id="xl-month">${MONTHS.map((m, i) => `<option value="${i}" ${i === now.getMonth() ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
-            <label class="field" style="width:130px">Tahun<select id="xl-monthly-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
+            <label class="field" style="width:130px">Tahun<select id="xl-monthly-year">${yearOpts.map((y) => `<option ${y === now.getFullYear() ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
             <button class="btn primary" id="xl-monthly" type="button" style="align-self:flex-end">Unduh Kas Harian Bulanan (.xlsx)</button>
           </div>
         </div>
 
-        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm)">
+        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--r-sm)">
           <div>
             <strong>2. Laporan Lengkap Absensi Tahunan (11 Sheet)</strong>
             <p class="muted" style="margin-top:4px">Berisi: <b>Log Kunjungan</b>, <b>Penolakan</b>, <b>Pembayaran</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>.</p>
           </div>
           <div class="row">
-            <label class="field" style="width:130px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
+            <label class="field" style="width:130px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option ${y === now.getFullYear() ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
             <button class="btn" id="xl" type="button" style="align-self:flex-end">Unduh Excel Tahunan (.xlsx)</button>
           </div>
         </div>
@@ -2621,7 +2654,6 @@ function viewSettings() {
           <p class="muted" id="sync-detail">${renderSyncDetail()}</p>
           <div class="row">
             <button class="btn" id="sync-now-btn" type="button">Sinkronkan sekarang</button>
-            <button class="btn" id="backup" type="button">Unduh cadangan (.json)</button>
           </div>
         </div></section>
       </div>`;
@@ -2635,14 +2667,6 @@ function viewSettings() {
       btn.disabled = false; btn.textContent = 'Sinkronkan sekarang';
       const el = $('#sync-detail'); if (el) el.innerHTML = renderSyncDetail();
       toast('Sinkronisasi selesai.');
-    });
-    $('#backup').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(getDb(), null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `cadangan-absensi-gym-${dateKey(new Date())}.json`;
-      document.body.appendChild(a); a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     });
     return;
   }
