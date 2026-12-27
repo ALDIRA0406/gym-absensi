@@ -182,7 +182,7 @@ function loadOptionalImage(src, timeoutMs = 1500) {
   });
 }
 
-function drawQrModules(ctx, payload, x, y, boxSize, label = '') {
+function drawQrModules(ctx, payload, x, y, boxSize, label = '', borderColor = '#d9d0c3', borderWidth = 1) {
   const qr = globalThis.qrcode(0, 'M');
   qr.addData(payload);
   qr.make();
@@ -192,7 +192,7 @@ function drawQrModules(ctx, payload, x, y, boxSize, label = '') {
   const avail = boxSize - labelSpace - 16;
   const scale = Math.max(3, Math.floor(avail / (n + quiet * 2)));
   const qrDraw = n * scale;
-  drawRoundRect(ctx, x, y, boxSize, boxSize, 10, '#ffffff', '#d9d0c3');
+  drawRoundRect(ctx, x, y, boxSize, boxSize, 10, '#ffffff', borderColor, borderWidth);
   const ox = Math.round(x + (boxSize - qrDraw) / 2);
   const oy = Math.round(y + (boxSize - labelSpace - qrDraw) / 2);
   ctx.fillStyle = '#000000';
@@ -204,7 +204,7 @@ function drawQrModules(ctx, payload, x, y, boxSize, label = '') {
   if (label) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#5f564c';
+    ctx.fillStyle = '#241e16';
     ctx.font = 'bold 12px sans-serif';
     ctx.fillText(label, x + boxSize / 2, y + boxSize - 14, boxSize - 16);
   }
@@ -231,27 +231,28 @@ function drawWrappedLines(ctx, text, x, y, maxW, lineH) {
   return curY;
 }
 
-function drawMemberAvatarOnCanvas(ctx, photoImg, member, x, y, size) {
+function drawMemberAvatarOnCanvas(ctx, photoImg, member, x, y, size, borderColor = '#d9d0c3') {
   if (photoImg && photoImg.width > 0 && photoImg.height > 0) {
     ctx.save();
-    drawRoundRect(ctx, x, y, size, size, 12, '#1f1b16', '#d9d0c3');
+    drawRoundRect(ctx, x, y, size, size, 12, '#1f1b16', borderColor, 2);
     ctx.clip();
     const scale = Math.max(size / photoImg.width, size / photoImg.height);
     const dw = photoImg.width * scale;
     const dh = photoImg.height * scale;
     ctx.drawImage(photoImg, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh);
     ctx.restore();
+    drawRoundRect(ctx, x, y, size, size, 12, null, borderColor, 2);
     return;
   }
-  drawRoundRect(ctx, x, y, size, size, 12, '#233242', '#3a4a5e');
-  ctx.fillStyle = '#d9a45b';
+  drawRoundRect(ctx, x, y, size, size, 12, '#1f190b', borderColor, 2);
+  ctx.fillStyle = '#ffcc00';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `bold ${Math.round(size * 0.36)}px sans-serif`;
   ctx.fillText(initials(member?.name), x + size / 2, y + size / 2 + 1);
 }
 
-function drawRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle) {
+function drawRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle, lineWidth = 1) {
   const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
   ctx.moveTo(x + rad, y);
@@ -269,8 +270,11 @@ function drawRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle) {
     ctx.fill();
   }
   if (strokeStyle) {
+    const prevWidth = ctx.lineWidth;
+    ctx.lineWidth = lineWidth;
     ctx.strokeStyle = strokeStyle;
     ctx.stroke();
+    ctx.lineWidth = prevWidth;
   }
 }
 
@@ -716,6 +720,9 @@ export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 
     </div>`;
 }
 
+const CARD_BG_SRC = 'img/card-bg.jpg?v=27';
+const CARD_BLACK_PLATE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect width='100' height='100' fill='%23000000'/%3E%3C/svg%3E";
+
 /** Bangun HTML kartu member profesional (CR80 ukuran KTP/ATM 2-sisi atau Kartu Besar Potret). */
 export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80', includeBack = true } = {}) {
   const gymName = settings.gymName || 'Vano Gym';
@@ -731,27 +738,28 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
   if (layout === 'portrait') {
     return `
       <div class="pro-id-portrait">
-        <div class="pic-head">
-          <div class="pic-brand">
-            <img src="img/icon-180.png?v=13" alt="" width="28" height="28">
-            <div><strong>${esc(gymName)}</strong><span>KARTU MEMBER RESMI</span></div>
-          </div>
+        <img class="pic-bg-plate" src="${CARD_BLACK_PLATE}" alt="">
+        <div class="pic-portrait-hero">
+          <span class="pic-portrait-label">KARTU MEMBER RESMI</span>
+          <img class="pic-hero-img" src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="626" height="609">
           <span class="pic-pill">MEMBER</span>
         </div>
         <div class="pic-accent"></div>
         <div class="pic-portrait-body">
-          <div class="pic-member-row">
+          <div class="pic-member-row pic-info-box">
             ${av}
             <div class="pic-member-meta">
               <b>${esc(member.name)}</b>
-              <span class="pic-code-chip">${esc(member.code)}</span>
-              <small>Paket: <b>${esc(plan)}</b></small>
+              <div class="pic-meta-inline">
+                <span class="pic-code-chip">${esc(member.code)}</span>
+                <small>Paket: <b>${esc(plan)}</b></small>
+              </div>
             </div>
           </div>
           <div class="pic-qr-wrap">${qrSvg(qrPayload(member))}<span>SCAN SAAT MASUK &amp; KELUAR</span></div>
           <div class="pic-dates">
             <div><span>Mulai Aktif</span><b>${esc(startStr)}</b></div>
-            <div><span>Berlaku s.d.</span><b>${esc(endStr)}</b></div>
+            <div><span>Berlaku s.d.</span><b class="pic-gold-val">${esc(endStr)}</b></div>
           </div>
         </div>
         <div class="pic-foot"><span>Terdaftar: ${esc(regStr)}</span><span>Buka: ${esc(hours)}</span></div>
@@ -760,30 +768,35 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
 
   const front = `
     <div class="pro-id-card pro-id-front">
-      <div class="pic-head">
-        <div class="pic-brand">
-          <img src="img/icon-180.png?v=13" alt="" width="24" height="24">
-          <div><strong>${esc(gymName)}</strong><span>OFFICIAL MEMBER PASS</span></div>
-        </div>
-        <span class="pic-pill">QR PASS</span>
-      </div>
-      <div class="pic-accent"></div>
-      <div class="pic-cr-body">
+      <img class="pic-bg-plate" src="${CARD_BLACK_PLATE}" alt="">
+      <div class="pic-cr-grid">
         <div class="pic-cr-left">
-          <div class="pic-member-row">
-            ${av}
-            <div class="pic-member-meta">
-              <b>${esc(member.name)}</b>
-              <span class="pic-code-chip">${esc(member.code)}</span>
+          <div class="pic-hero-art">
+            <img src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="626" height="609">
+          </div>
+          <div class="pic-info-box">
+            <div class="pic-member-row">
+              ${av}
+              <div class="pic-member-meta">
+                <b>${esc(member.name)}</b>
+                <span class="pic-code-chip">${esc(member.code)}</span>
+              </div>
+            </div>
+            <div class="pic-cr-info">
+              <div><span>Paket</span><b>${esc(plan)}</b></div>
+              <div><span>Berlaku s.d.</span><b class="pic-gold-val">${esc(endStr)}</b></div>
+              <div><span>Terdaftar</span><b>${esc(regStr)}</b></div>
             </div>
           </div>
-          <div class="pic-cr-info">
-            <div><span>Paket</span><b>${esc(plan)}</b></div>
-            <div><span>Berlaku s.d.</span><b>${esc(endStr)}</b></div>
-            <div><span>Terdaftar</span><b>${esc(regStr)}</b></div>
+        </div>
+        <div class="pic-cr-right">
+          <span class="pic-pass-badge">OFFICIAL MEMBER PASS</span>
+          <div class="pic-qr-wrap sm">${qrSvg(qrPayload(member))}<span>SCAN QR</span></div>
+          <div class="pic-qr-foot">
+            <span class="pic-pill">QR PASS</span>
+            <small>${esc(gymName)}</small>
           </div>
         </div>
-        <div class="pic-qr-wrap sm">${qrSvg(qrPayload(member))}<span>SCAN QR</span></div>
       </div>
     </div>`;
 
@@ -792,6 +805,8 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
   const back = `
     <div class="pro-id-cut">✂ Lipat / potong pada garis ini untuk laminating</div>
     <div class="pro-id-card pro-id-back">
+      <img class="pic-bg-plate" src="${CARD_BLACK_PLATE}" alt="">
+      <img class="pic-back-watermark" src="${CARD_BG_SRC}" alt="">
       <div class="pic-head sm">
         <div class="pic-brand"><strong>TATA TERTIB &amp; INFO MEMBER</strong><span>${esc(gymName)}</span></div>
       </div>
@@ -813,6 +828,18 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
   return `<div class="pro-id-sheet">${front}${back}</div>`;
 }
 
+function drawFittedName(ctx, name, x, y, maxW, maxFont = 22, minFont = 15) {
+  const txt = String(name || '—');
+  let size = maxFont;
+  while (size > minFont) {
+    ctx.font = `bold ${size}px sans-serif`;
+    if (ctx.measureText(txt).width <= maxW) break;
+    size -= 1;
+  }
+  ctx.font = `bold ${size}px sans-serif`;
+  ctx.fillText(txt, x, y, maxW);
+}
+
 /** Bangun canvas gambar PNG Kartu Member Resmi sesuai layout Cetak Kartu Member (CR80 KTP 2-sisi/depan atau Potret). */
 export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr80', includeBack = true } = {}) {
   if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');
@@ -823,41 +850,31 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   const endStr = memberBoundaryLabel(member.endAt, member.end);
   const regStr = member.createdAt ? fmtDate(new Date(member.createdAt)) : '—';
   const payload = qrPayload(member);
-  const [photoImg, iconImg] = await Promise.all([
+  const [photoImg, cardBgImg] = await Promise.all([
     loadOptionalImage(member.photo || ''),
-    loadOptionalImage('img/icon-180.png?v=13'),
+    loadOptionalImage(CARD_BG_SRC),
   ]);
 
-  const c = document.createElement('canvas');
-  const drawCardHeader = (ctx, x, y, w, h, title, sub, badge) => {
-    ctx.save();
-    drawRoundRect(ctx, x, y, w, h + 14, 14, '#171411', null);
-    ctx.fillStyle = '#171411';
-    ctx.fillRect(x, y + h - 14, w, 14);
-    ctx.fillStyle = '#c78a2b';
-    ctx.fillRect(x, y + h - 4, w, 4);
-    let tx = x + 22;
-    if (iconImg && iconImg.width > 0) {
-      ctx.drawImage(iconImg, tx, y + (h - 38) / 2, 38, 38);
-      tx += 50;
+  const drawContainedBg = (ctx, x, y, maxW, maxH) => {
+    if (cardBgImg && cardBgImg.width > 0 && cardBgImg.height > 0) {
+      const s = Math.min(maxW / cardBgImg.width, maxH / cardBgImg.height);
+      const dw = cardBgImg.width * s;
+      const dh = cardBgImg.height * s;
+      ctx.drawImage(cardBgImg, x + (maxW - dw) / 2, y + (maxH - dh) / 2, dw, dh);
+      return;
     }
+    // Fallback bersih jika gambar latar gagal termuat
+    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 21px sans-serif';
-    ctx.fillText(title, tx, y + h * 0.37, w - (tx - x) - 130);
+    ctx.fillStyle = '#ffcc00';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.fillText(gymName.toUpperCase(), x + maxW / 2, y + maxH * 0.45, maxW - 16);
     ctx.fillStyle = '#d7ccbc';
-    ctx.font = '600 12.5px sans-serif';
-    ctx.fillText(sub, tx, y + h * 0.70, w - (tx - x) - 130);
-    if (badge) {
-      drawRoundRect(ctx, x + w - 118, y + (h - 28) / 2, 96, 28, 14, '#2a2219', '#c78a2b');
-      ctx.fillStyle = '#f5d08a';
-      ctx.textAlign = 'center';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.fillText(badge, x + w - 70, y + h / 2);
-    }
-    ctx.restore();
+    ctx.font = '600 13px sans-serif';
+    ctx.fillText('OFFICIAL GYM MEMBER', x + maxW / 2, y + maxH * 0.72, maxW - 16);
   };
+
+  const c = document.createElement('canvas');
 
   if (layout === 'portrait') {
     const W = 560;
@@ -867,63 +884,86 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, W, H);
-    drawRoundRect(ctx, 16, 16, W - 32, H - 32, 16, '#ffffff', '#d4cec3');
-    drawCardHeader(ctx, 16, 16, W - 32, 80, gymName, 'KARTU MEMBER RESMI', 'MEMBER');
 
-    drawMemberAvatarOnCanvas(ctx, photoImg, member, 40, 118, 86);
+    // Kartu hitam berbingkai emas sesuai desain customer
+    drawRoundRect(ctx, 14, 14, W - 28, H - 28, 16, '#000000', '#ffcc00', 5);
+
+    // Area hero latar belakang tanpa tumpang tindih
+    drawContainedBg(ctx, 160, 26, 240, 190);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#171411';
-    ctx.font = 'bold 23px sans-serif';
-    ctx.fillText(member.name || '—', 142, 138, W - 180);
+    ctx.fillStyle = '#ffcc00';
+    ctx.font = 'bold 11.5px sans-serif';
+    ctx.fillText('KARTU MEMBER RESMI', 34, 42, 145);
 
-    drawRoundRect(ctx, 142, 158, 134, 28, 6, '#f3eee6', '#d8cfc2');
-    ctx.fillStyle = '#171411';
-    ctx.font = 'bold 15px monospace';
+    drawRoundRect(ctx, W - 120, 28, 86, 26, 13, '#241b07', '#ffcc00', 1.5);
+    ctx.fillStyle = '#ffcc00';
     ctx.textAlign = 'center';
-    ctx.fillText(member.code || '—', 209, 172, 124);
+    ctx.font = 'bold 11.5px sans-serif';
+    ctx.fillText('MEMBER', W - 77, 41);
 
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#5f564c';
-    ctx.font = '600 15px sans-serif';
-    ctx.fillText(`Paket: ${plan}`, 142, 200, W - 180);
-
-    drawQrModules(ctx, payload, (W - 290) / 2, 232, 290, 'SCAN SAAT MASUK & KELUAR');
-
-    const colW = (W - 96) / 2;
-    drawRoundRect(ctx, 40, 546, colW, 74, 10, '#faf8f4', '#e3dbcf');
-    drawRoundRect(ctx, 56 + colW, 546, colW, 74, 10, '#faf8f4', '#e3dbcf');
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#6f665a';
-    ctx.font = '600 12.5px sans-serif';
-    ctx.fillText('Mulai Aktif', 54, 568);
-    ctx.fillText('Berlaku s.d.', 70 + colW, 568);
-    ctx.fillStyle = '#171411';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(startStr, 54, 594, colW - 26);
-    ctx.fillText(endStr, 70 + colW, 594, colW - 26);
-
-    ctx.strokeStyle = '#e3dbcf';
+    ctx.strokeStyle = '#9a7718';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(40, 650);
-    ctx.lineTo(W - 40, 650);
+    ctx.moveTo(34, 224);
+    ctx.lineTo(W - 34, 224);
     ctx.stroke();
-    ctx.fillStyle = '#6f665a';
-    ctx.font = '500 13.5px sans-serif';
+
+    // Identitas member
+    drawRoundRect(ctx, 34, 236, W - 68, 102, 12, '#12100d', '#9a7718', 1.5);
+    drawMemberAvatarOnCanvas(ctx, photoImg, member, 48, 249, 76, '#ffcc00');
     ctx.textAlign = 'left';
-    ctx.fillText(`Terdaftar: ${regStr}`, 40, 680, 220);
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    drawFittedName(ctx, member.name, 138, 271, W - 190, 22, 15);
+
+    drawRoundRect(ctx, 138, 294, 128, 28, 6, '#241b07', '#ffcc00', 1.2);
+    ctx.fillStyle = '#ffcc00';
+    ctx.font = 'bold 14.5px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(member.code || '—', 202, 308, 118);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#e5dcc9';
+    ctx.font = '600 14.5px sans-serif';
+    ctx.fillText(`Paket: ${plan}`, 278, 308, W - 324);
+
+    // Barcode QR kontras tinggi di dalam bingkai emas
+    drawQrModules(ctx, payload, (W - 252) / 2, 352, 252, 'SCAN SAAT MASUK & KELUAR', '#ffcc00', 2);
+
+    // Tanggal berlaku
+    const colW = (W - 84) / 2;
+    drawRoundRect(ctx, 34, 616, colW, 64, 10, '#12100d', '#9a7718', 1.5);
+    drawRoundRect(ctx, 50 + colW, 616, colW, 64, 10, '#12100d', '#9a7718', 1.5);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#b8ae9e';
+    ctx.font = '600 12px sans-serif';
+    ctx.fillText('Mulai Aktif', 48, 636);
+    ctx.fillText('Berlaku s.d.', 64 + colW, 636);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 14.5px sans-serif';
+    ctx.fillText(startStr, 48, 661, colW - 24);
+    ctx.fillStyle = '#ffd84d';
+    ctx.fillText(endStr, 64 + colW, 661, colW - 24);
+
+    ctx.fillStyle = '#b8ae9e';
+    ctx.font = '500 13px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(`Terdaftar: ${regStr}`, 34, 702, 220);
     ctx.textAlign = 'right';
-    ctx.fillText(`Buka: ${hours}`, W - 40, 680, 260);
+    ctx.fillStyle = '#ffcc00';
+    ctx.font = '600 13px sans-serif';
+    ctx.fillText(`Buka: ${hours}`, W - 34, 702, 260);
     return c;
   }
 
-  // CR80 Kartu Dompet (KTP 85.6 x 54mm -> 760 x 458 px per sisi)
+  // CR80 Kartu Dompet (KTP 85.6 x 54mm -> 760 x 462 px per sisi)
   const W = 760;
   const pad = 18;
   const cardW = W - pad * 2;
-  const frontH = 446;
+  const frontH = 462;
   const gapH = 46;
-  const backH = 384;
+  const backH = 390;
   const H = pad * 2 + frontH + (includeBack ? gapH + backH : 0);
   c.width = W;
   c.height = H;
@@ -932,50 +972,82 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
-  // Sisi Depan CR80
-  drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#ffffff', '#d4cec3');
-  drawCardHeader(ctx, pad, pad, cardW, 78, gymName, 'OFFICIAL MEMBER PASS', 'QR PASS');
+  // Sisi Depan CR80: latar hitam & bingkai emas sesuai desain customer, komposisi bebas tabrakan
+  drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#000000', '#ffcc00', 5);
 
-  const bx = pad + 26;
-  const by = pad + 104;
-  drawMemberAvatarOnCanvas(ctx, photoImg, member, bx, by, 88);
+  const leftX = pad + 18;
+  const leftW = 414;
+  drawContainedBg(ctx, leftX, pad + 12, leftW, 222);
 
+  // Panel identitas member di kiri bawah (terpisah bersih dari logo di atas)
+  const boxY = pad + 244;
+  const boxH = frontH - 262;
+  drawRoundRect(ctx, leftX, boxY, leftW, boxH, 12, '#12100d', '#9a7718', 1.5);
+
+  drawMemberAvatarOnCanvas(ctx, photoImg, member, leftX + 14, boxY + 14, 68, '#ffcc00');
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#171411';
-  ctx.font = 'bold 24px sans-serif';
-  ctx.fillText(member.name || '—', bx + 106, by + 24, 290);
+  ctx.fillStyle = '#ffffff';
+  drawFittedName(ctx, member.name, leftX + 96, boxY + 34, leftW - 110, 21, 15);
 
-  drawRoundRect(ctx, bx + 106, by + 46, 134, 30, 7, '#f3eee6', '#d8cfc2');
-  ctx.fillStyle = '#171411';
-  ctx.font = 'bold 15px monospace';
+  drawRoundRect(ctx, leftX + 96, boxY + 52, 130, 27, 6, '#241b07', '#ffcc00', 1.2);
+  ctx.fillStyle = '#ffcc00';
+  ctx.font = 'bold 14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(member.code || '—', bx + 173, by + 61, 122);
+  ctx.fillText(member.code || '—', leftX + 161, boxY + 66, 120);
 
   const infoRows = [
-    ['Paket', plan],
-    ['Berlaku s.d.', endStr],
-    ['Terdaftar', regStr],
+    ['Paket', plan, '#ffffff'],
+    ['Berlaku s.d.', endStr, '#ffd84d'],
+    ['Terdaftar', regStr, '#e5dcc9'],
   ];
-  let iy = by + 124;
-  for (const [k, v] of infoRows) {
+  let iy = boxY + 106;
+  for (let i = 0; i < infoRows.length; i++) {
+    const [k, v, valCol] = infoRows[i];
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#6f665a';
-    ctx.font = '600 15px sans-serif';
-    ctx.fillText(k, bx, iy, 118);
-    ctx.fillStyle = '#171411';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(v, bx + 124, iy, 286);
-    ctx.strokeStyle = '#efe9df';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(bx, iy + 22);
-    ctx.lineTo(bx + 402, iy + 22);
-    ctx.stroke();
-    iy += 48;
+    ctx.fillStyle = '#b8ae9e';
+    ctx.font = '600 13.5px sans-serif';
+    ctx.fillText(k, leftX + 16, iy, 108);
+    ctx.fillStyle = valCol;
+    ctx.font = 'bold 14.5px sans-serif';
+    ctx.fillText(v, leftX + 126, iy, leftW - 142);
+    if (i < infoRows.length - 1) {
+      ctx.strokeStyle = '#2d2518';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(leftX + 16, iy + 17);
+      ctx.lineTo(leftX + leftW - 16, iy + 17);
+      ctx.stroke();
+    }
+    iy += 34;
   }
 
-  drawQrModules(ctx, payload, pad + cardW - 266, by + 4, 240, 'SCAN QR');
+  // Kolom kanan: badge resmi + barcode QR kontras putih + info bawah sejajar
+  const rightX = leftX + leftW + 20;
+  const rightW = pad + cardW - 18 - rightX; // ~254px
+  drawRoundRect(ctx, rightX, pad + 18, rightW, 30, 15, '#241b07', '#ffcc00', 1.5);
+  ctx.fillStyle = '#ffcc00';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 11.5px sans-serif';
+  ctx.fillText('OFFICIAL MEMBER PASS', rightX + rightW / 2, pad + 33, rightW - 16);
+
+  drawQrModules(ctx, payload, rightX, pad + 60, rightW, 'SCAN QR', '#ffcc00', 2);
+
+  const qrFootY = pad + 60 + rightW + 14;
+  const qrFootH = pad + frontH - 18 - qrFootY;
+  drawRoundRect(ctx, rightX, qrFootY, rightW, qrFootH, 12, '#12100d', '#9a7718', 1.5);
+  drawRoundRect(ctx, rightX + (rightW - 94) / 2, qrFootY + 14, 94, 24, 12, '#ffcc00', null);
+  ctx.fillStyle = '#141008';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 11.5px sans-serif';
+  ctx.fillText('QR PASS', rightX + rightW / 2, qrFootY + 26);
+
+  ctx.fillStyle = '#e5dcc9';
+  ctx.font = '600 12.5px sans-serif';
+  ctx.fillText(gymName, rightX + rightW / 2, qrFootY + 58, rightW - 20);
+  ctx.fillStyle = '#b8ae9e';
+  ctx.font = '500 11.5px sans-serif';
+  ctx.fillText('Scan saat masuk & keluar', rightX + rightW / 2, qrFootY + 82, rightW - 20);
 
   if (!includeBack) return c;
 
@@ -998,10 +1070,31 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   ctx.font = '600 12px sans-serif';
   ctx.fillText('✂ Lipat / potong pada garis ini untuk laminating', W / 2, cutY);
 
-  // Sisi Belakang CR80
+  // Sisi Belakang CR80 (serasi hitam & emas dengan watermark halus)
   const backY = pad + frontH + gapH;
-  drawRoundRect(ctx, pad, backY, cardW, backH, 16, '#ffffff', '#d4cec3');
-  drawCardHeader(ctx, pad, backY, cardW, 66, 'TATA TERTIB & INFO MEMBER', gymName, '');
+  drawRoundRect(ctx, pad, backY, cardW, backH, 16, '#000000', '#ffcc00', 5);
+  if (cardBgImg && cardBgImg.width > 0 && cardBgImg.height > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.1;
+    drawContainedBg(ctx, pad + 180, backY + 76, cardW - 360, backH - 126);
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+
+  // Header sisi belakang
+  ctx.fillStyle = '#141008';
+  ctx.fillRect(pad + 6, backY + 6, cardW - 12, 62);
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillRect(pad + 6, backY + 66, cardW - 12, 2.5);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffcc00';
+  ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('TATA TERTIB & INFO MEMBER', pad + 26, backY + 37, cardW - 220);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#e5dcc9';
+  ctx.font = '600 13.5px sans-serif';
+  ctx.fillText(gymName, pad + cardW - 26, backY + 37, 180);
 
   const rules = [
     '• Wajib scan kode QR ini di meja depan saat masuk maupun keluar gym.',
@@ -1009,28 +1102,29 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     '• Kartu bersifat pribadi dan tidak dapat dipindahtangankan ke orang lain.',
     '• Jika kartu hilang, segera hubungi kasir untuk menonaktifkan & mengganti kode QR.',
   ];
-  let ry = backY + 98;
+  let ry = backY + 102;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#241e18';
+  ctx.fillStyle = '#f5efe6';
   ctx.font = '500 15.5px sans-serif';
   for (const rule of rules) {
     ry = drawWrappedLines(ctx, rule, pad + 28, ry, cardW - 56, 23);
-    ry += 8;
+    ry += 9;
   }
 
-  ctx.strokeStyle = '#e3dbcf';
+  ctx.strokeStyle = '#6b5312';
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.moveTo(pad + 28, backY + backH - 46);
-  ctx.lineTo(pad + cardW - 28, backY + backH - 46);
+  ctx.moveTo(pad + 28, backY + backH - 48);
+  ctx.lineTo(pad + cardW - 28, backY + backH - 48);
   ctx.stroke();
-  ctx.fillStyle = '#5f564c';
+  ctx.fillStyle = '#d7ccbc';
   ctx.font = '600 14px sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(`Jam buka: ${hours}`, pad + 28, backY + backH - 22, 420);
+  ctx.fillText(`Jam buka: ${hours}`, pad + 28, backY + backH - 24, 420);
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#171411';
-  ctx.fillText(`ID: ${member.code || '—'}`, pad + cardW - 28, backY + backH - 22, 200);
+  ctx.fillStyle = '#ffcc00';
+  ctx.fillText(`ID: ${member.code || '—'}`, pad + cardW - 28, backY + backH - 24, 200);
 
   return c;
 }

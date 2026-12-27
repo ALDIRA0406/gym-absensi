@@ -595,7 +595,7 @@ export async function buildMonthlyCashWorkbook(year, monthIndex, now = new Date(
   for (const sl of monthSales) {
     const t = new Date(sl.soldAt);
     const dk = dateKey(t);
-    const orderRef = `ORD-${String(sl.id || '').slice(-6).toUpperCase()}`;
+    const orderRef = `ORD-${String(sl.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-6).toUpperCase() || '0000'}`;
     for (const it of sl.items || []) {
       const cat = it.category === 'visit' ? 'Fisit' : 'Minuman';
       const itemName = String(it.itemName || (cat === 'Fisit' ? 'Fisit / Visit Harian' : 'Item')).trim() || 'Item';
@@ -808,7 +808,7 @@ export async function buildMonthlyCashWorkbook(year, monthIndex, now = new Date(
       const col = colLetter(3 + idx);
       const val = acc.byProduct.get(nm) ?? 0;
       rowObj[`p${idx}`] = {
-        formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${qr},${SH_ORD}!$D$2:$D$${ordEnd},${col}$3)`,
+        formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${qr},${SH_ORD}!$D$2:$D$${ordEnd},${col}$3,${SH_ORD}!$E$2:$E$${ordEnd},"Minuman")`,
         result: val,
       };
       qwProdAcc[idx] += val;

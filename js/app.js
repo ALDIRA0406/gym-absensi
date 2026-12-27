@@ -26,7 +26,7 @@ import {
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
   receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
   beep, resizePhoto,
-} from './ui.js?v=23';
+} from './ui.js?v=24';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -480,7 +480,7 @@ function openReceiptWaDialog(pay, member, onPhoneSaved = null) {
   });
 }
 
-function printStageHtml(html) {
+async function printStageHtml(html) {
   const stage = $('#print-stage');
   if (!stage) return;
   const cleanup = () => {
@@ -489,6 +489,17 @@ function printStageHtml(html) {
   };
   cleanup();
   stage.innerHTML = html;
+  const imgs = $$('img', stage);
+  if (imgs.length) {
+    await Promise.race([
+      Promise.all(imgs.map((img) => (
+        img.complete
+          ? Promise.resolve()
+          : new Promise((res) => { img.onload = res; img.onerror = res; })
+      ))),
+      new Promise((res) => setTimeout(res, 1200)),
+    ]);
+  }
   document.body.classList.add('printing-stage');
   window.addEventListener('afterprint', cleanup, { once: true });
   try {
@@ -517,7 +528,7 @@ function openCardPrintDialog(member, onPhoneSaved = null) {
      </div>
      <label class="check-inline" id="card-back-wrap"><input type="checkbox" id="card-back-chk" checked><span>Sertakan sisi belakang (Tata tertib &amp; garis lipat laminating)</span></label>
      <div class="print-preview-wrap" id="card-print-preview">${renderCard()}</div>
-     <p class="hint" style="margin:0">Tips: di jendela cetak pilih <b>Save as PDF</b> atau printer, lalu aktifkan <b>Background graphics</b> jika header gelap belum muncul (otomatis 1 halaman rapi).</p>
+     <p class="hint" style="margin:0">Tips: di jendela cetak pilih <b>Save as PDF</b> atau printer, lalu aktifkan <b>Background graphics</b> agar tampilan hitam &amp; emas tercetak maksimal (otomatis 1 halaman rapi).</p>
      <div class="dialog-actions">
        <button class="btn" type="button" data-close>Tutup</button>
        <button class="btn" type="button" id="wa-print-card">Kirim ke WA</button>
@@ -546,7 +557,7 @@ function openCardPrintDialog(member, onPhoneSaved = null) {
   });
   $('#wa-print-card', dlg)?.addEventListener('click', () => {
     dlg.close();
-    openCardPassWaDialog(member, { layout, includeBack }, onPhoneSaved);
+    openCardPassWaDialog(member, { layout, includeBack }, onPhoneSaved).catch((err) => toast(err?.message || String(err), 5000));
   });
   $('#do-print-card', dlg)?.addEventListener('click', () => {
     printStageHtml(renderCard());
@@ -1291,7 +1302,9 @@ function viewPresence() {
     </div>
     <section class="panel"><div class="table-wrap" id="list"></div></section>`;
 
+  let renderedRev = STORAGE_MODE.rev;
   const render = () => {
+    renderedRev = STORAGE_MODE.rev;
     if (!STORAGE_MODE.online) autoCloseStale();
     const d = getDb();
     const open = openSessions().sort((a, b) => new Date(a.in) - new Date(b.in));
@@ -1317,7 +1330,9 @@ function viewPresence() {
       .join('')}</tbody></table>`;
   };
   render();
-  onSyncView = () => render();
+  onSyncView = () => {
+    if (!STORAGE_MODE.online || STORAGE_MODE.rev !== renderedRev) render();
+  };
   const timer = setInterval(render, 30000);
   leave = () => clearInterval(timer);
 
@@ -1387,7 +1402,11 @@ function viewCashier() {
     </div>
     <div id="cashier-body"></div>`;
 
+  let renderedRev = STORAGE_MODE.rev;
+  let pendingSyncRender = false;
   const render = () => {
+    renderedRev = STORAGE_MODE.rev;
+    pendingSyncRender = false;
     syncCartWithDb();
     const d = getDb();
     const products = d.products || [];
@@ -1474,7 +1493,7 @@ function viewCashier() {
             <div class="cashier-total">
               <div>
                 <div class="muted" style="font-size:12px">Total bayar</div>
-                <b id="c-total-amt">${rupiah(totalCart)}</b>
+                <strong id="c-total-amt">${rupiah(totalCart)}</strong>
               </div>
               <div class="row">
                 ${cartEntries.length ? '<button type="button" class="btn" id="c-clear">Kosongkan</button>' : ''}
@@ -1518,7 +1537,25 @@ function viewCashier() {
   };
 
   render();
-  onSyncView = () => render();
+  onSyncView = () => {
+    if (STORAGE_MODE.online && STORAGE_MODE.rev === renderedRev) return;
+    const body = $('#cashier-body');
+    if (body && body.contains(document.activeElement) && document.activeElement.matches('input, select, textarea')) {
+      pendingSyncRender = true;
+      return;
+    }
+    render();
+  };
+  view.addEventListener('focusout', () => {
+    if (!pendingSyncRender) return;
+    setTimeout(() => {
+      const body = $('#cashier-body');
+      if (pendingSyncRender && (!body || !body.contains(document.activeElement) || !document.activeElement.matches('input, select, textarea'))) {
+        pendingSyncRender = false;
+        render();
+      }
+    }, 0);
+  });
 
   view.addEventListener('click', async (e) => {
     const addVisit = e.target.closest('[data-add-visit]');
@@ -1891,7 +1928,9 @@ async function viewMembers(_arg, isStale = () => false) {
     <div id="remind-bar" class="remind-bar" hidden></div>
     <section class="panel"><div class="table-wrap" id="tbl"></div></section>`;
 
+  let renderedRev = STORAGE_MODE.rev;
   const render = () => {
+    renderedRev = STORAGE_MODE.rev;
     const d = getDb();
     $('#members-sub').textContent = `${d.members.length} member terdaftar. Ketuk baris untuk melihat kartu QR dan riwayat.`;
     const q = $('#q').value.trim().toLowerCase();
@@ -1942,7 +1981,9 @@ async function viewMembers(_arg, isStale = () => false) {
       .join('')}</tbody></table>`;
   };
   render();
-  onSyncView = () => render();
+  onSyncView = () => {
+    if (!STORAGE_MODE.online || STORAGE_MODE.rev !== renderedRev) render();
+  };
   $('#q').addEventListener('input', render);
   $('#flt').addEventListener('change', render);
   view.addEventListener('click', (e) => {
@@ -1950,7 +1991,7 @@ async function viewMembers(_arg, isStale = () => false) {
     if (waBtn) {
       e.stopPropagation();
       const targetMember = findMemberById(waBtn.dataset.waId);
-      if (targetMember) openMemberWaDialog(targetMember, needsWaReminder(targetMember).need ? 'reminder' : 'auto', () => render());
+      if (targetMember) openMemberWaDialog(targetMember, needsWaReminder(targetMember).need ? 'reminder' : 'auto', () => render()).catch((err) => toast(err?.message || String(err), 5000));
       return;
     }
     const tr = e.target.closest('tr[data-id]');
@@ -2001,9 +2042,13 @@ async function viewMember(id, isStale = () => false) {
       <div style="display:grid;gap:12px">
         <div class="print-area">
           <div class="card-id">
-            <header style="display:flex;align-items:center;gap:8px"><img src="img/icon-180.png?v=13" alt="" width="24" height="24" decoding="async" style="border-radius:4px;flex:none"><span>${esc(d.settings.gymName)}</span></header>
+            <div class="card-id-hero">
+              <img class="card-id-bg" src="img/card-bg.jpg?v=27" alt="${esc(d.settings.gymName)}" width="626" height="609" decoding="async">
+              <span class="card-id-pill">OFFICIAL MEMBER</span>
+            </div>
+            <div class="card-id-accent"></div>
             <div class="body">
-              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b style="font-size:1.2rem">${esc(m.name)}</b><div class="muted">${esc(planLabel(m))}${m.endAt ? ` · s.d. ${esc(fmtDateTimeShort(new Date(m.endAt)))}` : (m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : '')}</div></div></div>
+              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b class="card-id-name">${esc(m.name)}</b><div class="card-id-sub">${esc(planLabel(m))}${m.endAt ? ` · s.d. ${esc(fmtDateTimeShort(new Date(m.endAt)))}` : (m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : '')}</div></div></div>
               <div class="qr">${qrSvg(qrPayload(m))}</div>
               <div class="code">${esc(m.code)}</div>
             </div>
@@ -2061,7 +2106,7 @@ async function viewMember(id, isStale = () => false) {
     catch (err) { toast(err.message); }
   });
   $('#wa-member').addEventListener('click', () => {
-    openMemberWaDialog(m, needsWaReminder(m).need ? 'reminder' : 'auto', syncMemberPhoneUi);
+    openMemberWaDialog(m, needsWaReminder(m).need ? 'reminder' : 'auto', syncMemberPhoneUi).catch((err) => toast(err?.message || String(err), 5000));
   });
   $('#rotate-qr').addEventListener('click', async () => {
     const ok = await confirmDialog({
@@ -2245,7 +2290,9 @@ async function viewHistory(_arg, isStale = () => false) {
     <section class="panel"><div class="panel-head"><h2 id="h-title"></h2><span class="muted" id="h-count"></span></div><div class="table-wrap" id="tbl"></div></section>`;
 
   const LIMIT = 300;
+  let renderedRev = STORAGE_MODE.rev;
   const render = () => {
+    renderedRev = STORAGE_MODE.rev;
     const from = parseDateKey(histState.from), to = addDays(parseDateKey(histState.to), 1);
     const q = histState.q.toLowerCase();
     const matchM = (id, raw) => {
@@ -2277,9 +2324,17 @@ async function viewHistory(_arg, isStale = () => false) {
     }
   };
   render();
-  onSyncView = () => render();
-  $('#from').addEventListener('change', (e) => { histState.from = e.target.value; render(); });
-  $('#to').addEventListener('change', (e) => { histState.to = e.target.value; render(); });
+  onSyncView = () => {
+    if (!STORAGE_MODE.online || STORAGE_MODE.rev !== renderedRev) render();
+  };
+  $('#from').addEventListener('change', (e) => {
+    if (e.target.value) { histState.from = e.target.value; render(); }
+    else e.target.value = histState.from;
+  });
+  $('#to').addEventListener('change', (e) => {
+    if (e.target.value) { histState.to = e.target.value; render(); }
+    else e.target.value = histState.to;
+  });
   $('#q').addEventListener('input', (e) => { histState.q = e.target.value; render(); });
   view.addEventListener('click', (e) => { const b = e.target.closest('[data-tab]'); if (b) { histState.tab = b.dataset.tab; render(); } });
 }
@@ -2314,10 +2369,15 @@ async function viewReports(_arg, isStale = () => false) {
   const collectYears = () => {
     const db = getDb();
     const ys = new Set([new Date().getFullYear()]);
-    (db.sessions || []).forEach((s) => ys.add(new Date(s.in).getFullYear()));
-    (db.payments || []).forEach((p) => ys.add(new Date(p.paidAt).getFullYear()));
-    (db.sales || []).forEach((s) => ys.add(new Date(s.soldAt).getFullYear()));
-    (db.expenses || []).forEach((e) => ys.add(new Date(e.spentAt).getFullYear()));
+    const addYear = (iso) => {
+      if (!iso) return;
+      const dt = new Date(iso);
+      if (!isNaN(dt.getTime())) ys.add(dt.getFullYear());
+    };
+    (db.sessions || []).forEach((s) => addYear(s.in));
+    (db.payments || []).forEach((p) => addYear(p.paidAt));
+    (db.sales || []).forEach((s) => addYear(s.soldAt));
+    (db.expenses || []).forEach((e) => addYear(e.spentAt));
     return [...ys].sort((a, b) => b - a);
   };
   const yearOpts = collectYears();
@@ -2379,7 +2439,9 @@ async function viewReports(_arg, isStale = () => false) {
       </div>
     </section>`;
 
+  let renderedRev = STORAGE_MODE.rev;
   const render = () => {
+    renderedRev = STORAGE_MODE.rev;
     const r = periodRange(repState.kind, repState.anchor);
     $('#anchor').value = dateKey(repState.anchor);
     $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === repState.kind)));
@@ -2492,7 +2554,12 @@ async function viewReports(_arg, isStale = () => false) {
       if (opts.some((y) => String(y) === prev)) sel.value = prev;
     }
   };
-  onSyncView = () => { refreshYearSelects(); render(); };
+  onSyncView = () => {
+    if (!STORAGE_MODE.online || STORAGE_MODE.rev !== renderedRev) {
+      refreshYearSelects();
+      render();
+    }
+  };
 
   view.addEventListener('click', async (e) => {
     const k = e.target.closest('[data-kind]');

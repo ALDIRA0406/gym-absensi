@@ -296,11 +296,14 @@ t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
   const cr80Html = UI.buildMemberCardPrintHtml(m, { settings, layout: 'cr80', includeBack: true });
   assert.match(cr80Html, /pro-id-front/);
   assert.match(cr80Html, /pro-id-back/);
+  assert.match(cr80Html, /img\/card-bg\.jpg/);
+  assert.match(cr80Html, /pic-bg-plate/);
   assert.match(cr80Html, /TATA TERTIB/);
   assert.match(cr80Html, /OFFICIAL MEMBER PASS/);
 
   const portHtml = UI.buildMemberCardPrintHtml(m, { settings, layout: 'portrait', includeBack: false });
   assert.match(portHtml, /pro-id-portrait/);
+  assert.match(portHtml, /img\/card-bg\.jpg/);
   assert.match(portHtml, /KARTU MEMBER RESMI/);
 
   const pay = { id: 'pay-9988abc123', paidAt: '2026-12-26T13:08:40Z', planName: 'Harian', amount: 1000000, method: 'QRIS', kind: 'new', staff: 'Ruben', note: 'Lunas' };
@@ -530,6 +533,7 @@ await tAsync('buildMonthlyCashWorkbook (Desember 2026) menghasilkan 5 sheet, sub
   assert.equal(qws.getRow(3).getCell('C').value, 'Air Mineral 600ml');
   assert.equal(qws.getRow(3).getCell('D').value, 'Whey Protein Sachet');
   assert.equal(qws.getRow(11).getCell('C').result, 12);
+  assert.match(qws.getRow(11).getCell('C').formula, /"Minuman"\)$/);
   assert.equal(qws.getRow(11).getCell('D').result, 3);
   assert.equal(qws.getRow(11).getCell('E').formula, 'SUM(C11:D11)');
   assert.equal(qws.getRow(11).getCell('E').result, 15);
