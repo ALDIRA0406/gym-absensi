@@ -171,6 +171,24 @@ try {
 }
 ok('staf ditolak menghapus member (hanya owner)', $stDelDenied);
 
+$stEditDenied = false;
+try {
+  call_api('POST', 'member_save', [
+    'id' => $m['id'],
+    'name' => 'Raka Ubah Ilegal',
+    'status' => 'active',
+    'planId' => 'p-bulanan',
+    'start' => $today,
+    'end' => $nextMonth,
+  ]);
+} catch (HttpException $e) {
+  $stEditDenied = $e->status === 403;
+}
+ok('staf ditolak mengubah data member (hanya owner)', $stEditDenied);
+
+$stExtRes = call_api('POST', 'member_extend', ['memberId' => $m['id'], 'planId' => 'p-bulanan']);
+ok('staf tetap bisa memperpanjang paket member', !empty($stExtRes['end']));
+
 // Pembayaran, perpanjang berbayar, ganti QR, clearPhoto, reset password staf, dan hapus member sebagai Owner
 login_as($pdo, 'owner@vanogym.test', 'rahasia123');
 $rstRes = call_api('POST', 'staff_reset_password', ['userId' => $stLogin['user']['id'], 'newPassword' => 'sore999']);

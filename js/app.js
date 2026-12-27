@@ -188,6 +188,7 @@ function openWaShareDialog({
 }) {
   const initialPhone = member?.phone || '';
   const hadValidPhone = !!waPhone(initialPhone);
+  const canEditMember = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
   const tplHtml = templates.length
     ? `<div class="seg" role="group" aria-label="Pilih template pesan">${templates.map((tpl) => `<button type="button" data-tpl="${esc(tpl.id)}" aria-pressed="${tpl.id === initialTemplateId}">${esc(tpl.label)}</button>`).join('')}</div>`
     : '';
@@ -203,7 +204,7 @@ function openWaShareDialog({
          <label class="field">Nomor WhatsApp member
            <input name="waPhone" id="wa-phone" type="tel" value="${esc(initialPhone)}" placeholder="Contoh: 081234567890" autocomplete="off">
          </label>
-         ${member && !hadValidPhone ? `<label class="check-inline" id="wa-save-wrap" hidden><input type="checkbox" id="wa-save-phone" checked><span>Simpan nomor HP ke profil member</span></label>` : ''}
+         ${member && canEditMember && !hadValidPhone ? `<label class="check-inline" id="wa-save-wrap" hidden><input type="checkbox" id="wa-save-phone" checked><span>Simpan nomor HP ke profil member</span></label>` : ''}
          ${tplHtml}
          <label class="field">Pesan WhatsApp (bisa diedit)
            <textarea name="waMsg" id="wa-msg" rows="6">${esc(defaultMessage)}</textarea>
@@ -1649,7 +1650,7 @@ async function viewMember(id, isStale = () => false) {
     <div class="page-head">
       <div class="grow"><p><a href="#/members">← Daftar member</a></p><h1>${esc(m.name)}</h1></div>
       <div class="row">
-        <button class="btn" id="edit" type="button">Ubah data</button>
+        ${isOwner ? `<button class="btn" id="edit" type="button">Ubah data</button>` : ''}
         <button class="btn primary" id="extend" type="button">Perpanjang paket</button>
         ${isOwner ? `<button class="btn danger" id="del-member" type="button">Hapus</button>` : ''}
       </div>
@@ -1747,16 +1748,16 @@ async function viewMember(id, isStale = () => false) {
       toast(`Member ${m.name} dihapus.`);
       location.hash = '#/members';
     });
-  }
-  $('#edit').addEventListener('click', () => {
-    const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
-      await saveMemberFromForm(fd, m);
-      close();
-      toast('Data member disimpan.');
-      route();
+    $('#edit')?.addEventListener('click', () => {
+      const dlg = openDialog(memberFormHtml(m), async (fd, close) => {
+        await saveMemberFromForm(fd, m);
+        close();
+        toast('Data member disimpan.');
+        route();
+      });
+      bindMemberForm($('form', dlg), m.id);
     });
-    bindMemberForm($('form', dlg), m.id);
-  });
+  }
   $('#add-pay').addEventListener('click', () => {
     const curPlan = findPlan(m.planId) || d.plans[0];
     const dlg = openDialog(

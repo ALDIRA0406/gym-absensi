@@ -223,6 +223,7 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     try {
       $clearPhoto = !empty($body['clearPhoto']);
       if ($id !== '') {
+        require_owner($pdo);
         $st = $pdo->prepare('SELECT * FROM members WHERE id = ? LIMIT 1');
         $st->execute([$id]);
         $ex = $st->fetch();
