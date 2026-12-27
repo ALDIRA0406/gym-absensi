@@ -78,10 +78,13 @@ export const defaultDb = () => ({
     theme: loadTheme(),
   },
   plans: DEFAULT_PLANS.map((p) => ({ ...p })),
+  products: [],
   members: [],
   sessions: [],
   denied: [],
   payments: [],
+  sales: [],
+  expenses: [],
   audit: [],
   users: [],
   seq: 0,
@@ -166,13 +169,14 @@ export function newMember(fields) {
 
 export const findMemberById = (id) => getDb().members.find((m) => m.id === id);
 export const findPlan = (id) => getDb().plans.find((p) => p.id === id);
+export const findProduct = (id) => (getDb().products || []).find((p) => p.id === id);
 
 export function addAudit(action, detail) {
   const d = getDb();
   d.audit.push({ id: uid(), at: new Date().toISOString(), staff: d.settings.staffName, action, detail });
 }
 
-export function recordPaymentLocal({ memberId, planId = null, planName = '', amount = 0, method = 'Tunai', kind = 'manual', note = '' }) {
+export function recordPaymentLocal({ memberId, planId = null, planName = '', amount = 0, method = 'Tunai', kind = 'manual', note = '', paidAt = null }) {
   const d = getDb();
   d.payments ??= [];
   const p = {
@@ -185,7 +189,7 @@ export function recordPaymentLocal({ memberId, planId = null, planName = '', amo
     kind: kind || 'manual',
     note: note || '',
     staff: d.settings.staffName,
-    paidAt: new Date().toISOString(),
+    paidAt: paidAt || new Date().toISOString(),
   };
   d.payments.push(p);
   const m = findMemberById(memberId);
@@ -233,6 +237,100 @@ export function removeDemo() {
   d.sessions = d.sessions.filter((s) => !s.demo && !demoIds.has(s.memberId));
   d.denied = d.denied.filter((s) => !s.demo && !demoIds.has(s.memberId));
   d.payments = (d.payments || []).filter((p) => !p.demo && !demoIds.has(p.memberId));
+  d.sales = (d.sales || []).filter((s) => !s.demo);
+  d.expenses = (d.expenses || []).filter((e) => !e.demo);
+  save();
+}
+
+export function saveProductsLocal(products) {
+  const d = getDb();
+  d.products = products.map((pr) => ({
+    id: pr.id || `prod-${uid().slice(0, 8)}`,
+    name: String(pr.name || '').trim(),
+    price: Math.max(0, Number(pr.price) || 0),
+    cost: Math.max(0, Number(pr.cost) || 0),
+  }));
+  addAudit('Ubah produk minuman', `${d.products.length} item disimpan`);
+  save();
+}
+
+export function createSaleLocal({ items = [], method = 'Tunai', note = '', soldAt = null }) {
+  const d = getDb();
+  d.sales ??= [];
+  if (!items.length) throw new Error('Pilih minimal 1 pesanan.');
+  const built = items.map((it) => {
+    const qty = Math.max(1, Math.min(999, Number(it.qty) || 1));
+    const cat = it.category === 'visit' ? 'visit' : 'drink';
+    const prod = cat === 'drink' && it.productId ? findProduct(it.productId) : null;
+    const itemName = prod ? prod.name : (String(it.itemName || (cat === 'visit' ? 'Fisit / Visit Harian' : '')).trim() || 'Item');
+    const unitPrice = prod ? Math.max(0, Number(prod.price) || 0) : Math.max(0, Number(it.unitPrice) || 0);
+    const unitCost = prod ? Math.max(0, Number(prod.cost) || 0) : 0;
+    return {
+      id: uid(),
+      productId: prod?.id || null,
+      itemName,
+      category: cat,
+      qty,
+      unitPrice,
+      unitCost,
+      subtotal: qty * unitPrice,
+      costTotal: qty * unitCost,
+    };
+  });
+  const totalAmount = built.reduce((s, x) => s + x.subtotal, 0);
+  const totalCost = built.reduce((s, x) => s + x.costTotal, 0);
+  const sale = {
+    id: uid(),
+    soldAt: soldAt || new Date().toISOString(),
+    method: method || 'Tunai',
+    totalAmount,
+    totalCost,
+    note: String(note || '').trim(),
+    staff: d.settings.staffName,
+    items: built,
+  };
+  d.sales.push(sale);
+  const summary = built.map((x) => `${x.itemName} x${x.qty}`).join(', ');
+  addAudit('Pesanan kasir', `${summary} — Rp ${totalAmount.toLocaleString('id-ID')} (${sale.method})`);
+  save();
+  return sale;
+}
+
+export function deleteSaleLocal(saleId) {
+  const d = getDb();
+  const s = (d.sales || []).find((x) => x.id === saleId);
+  if (!s) return;
+  d.sales = (d.sales || []).filter((x) => x.id !== saleId);
+  addAudit('Hapus pesanan kasir', `Rp ${Number(s.totalAmount || 0).toLocaleString('id-ID')} (${s.method})`);
+  save();
+}
+
+export function recordExpenseLocal({ title, amount = 0, note = '', spentAt = null }) {
+  const d = getDb();
+  d.expenses ??= [];
+  const cleanTitle = String(title || '').trim();
+  const amt = Math.max(0, Number(amount) || 0);
+  if (!cleanTitle) throw new Error('Keterangan modal wajib diisi.');
+  const exp = {
+    id: uid(),
+    spentAt: spentAt || new Date().toISOString(),
+    title: cleanTitle,
+    amount: amt,
+    note: String(note || '').trim(),
+    staff: d.settings.staffName,
+  };
+  d.expenses.push(exp);
+  addAudit('Catat modal', `${cleanTitle} — Rp ${amt.toLocaleString('id-ID')}`);
+  save();
+  return exp;
+}
+
+export function deleteExpenseLocal(expenseId) {
+  const d = getDb();
+  const e = (d.expenses || []).find((x) => x.id === expenseId);
+  if (!e) return;
+  d.expenses = (d.expenses || []).filter((x) => x.id !== expenseId);
+  addAudit('Hapus catatan modal', `${e.title} — Rp ${Number(e.amount || 0).toLocaleString('id-ID')}`);
   save();
 }
 
@@ -666,6 +764,33 @@ export async function saveSettingsRemote(fields) {
 
 export async function savePlansRemote(plans) {
   const res = await apiFetch('plans_save', { method: 'POST', body: { plans } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function saveProductsRemote(products) {
+  const res = await apiFetch('products_save', { method: 'POST', body: { products } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function createSaleRemote(payload) {
+  const res = await apiFetch('sale_create', { method: 'POST', body: payload });
+  if (res.data) hydrateSnapshot(res.data);
+  return res.saleId;
+}
+
+export async function deleteSaleRemote(saleId) {
+  const res = await apiFetch('sale_delete', { method: 'POST', body: { saleId } });
+  if (res.data) hydrateSnapshot(res.data);
+}
+
+export async function saveExpenseRemote(payload) {
+  const res = await apiFetch('expense_save', { method: 'POST', body: payload });
+  if (res.data) hydrateSnapshot(res.data);
+  return res.expenseId;
+}
+
+export async function deleteExpenseRemote(expenseId) {
+  const res = await apiFetch('expense_delete', { method: 'POST', body: { expenseId } });
   if (res.data) hydrateSnapshot(res.data);
 }
 

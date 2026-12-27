@@ -151,6 +151,81 @@ function ensure_schema(PDO $pdo): void {
           INDEX idx_pay_at (paid_at),
           INDEX idx_pay_member (member_id)
         )$tail",
+    "CREATE TABLE IF NOT EXISTS products (
+      id VARCHAR(48) PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      price BIGINT NOT NULL DEFAULT 0,
+      cost BIGINT NOT NULL DEFAULT 0,
+      sort_order INT NOT NULL DEFAULT 0
+    )$tail",
+    $isSqlite
+      ? "CREATE TABLE IF NOT EXISTS sales (
+          id VARCHAR(48) PRIMARY KEY,
+          sold_at VARCHAR(32) NOT NULL,
+          method VARCHAR(24) NOT NULL DEFAULT 'Tunai',
+          total_amount BIGINT NOT NULL DEFAULT 0,
+          total_cost BIGINT NOT NULL DEFAULT 0,
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          demo TINYINT NOT NULL DEFAULT 0
+        )"
+      : "CREATE TABLE IF NOT EXISTS sales (
+          id VARCHAR(48) PRIMARY KEY,
+          sold_at VARCHAR(32) NOT NULL,
+          method VARCHAR(24) NOT NULL DEFAULT 'Tunai',
+          total_amount BIGINT NOT NULL DEFAULT 0,
+          total_cost BIGINT NOT NULL DEFAULT 0,
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          demo TINYINT NOT NULL DEFAULT 0,
+          INDEX idx_sales_at (sold_at)
+        )$tail",
+    $isSqlite
+      ? "CREATE TABLE IF NOT EXISTS sale_items (
+          id VARCHAR(48) PRIMARY KEY,
+          sale_id VARCHAR(48) NOT NULL,
+          product_id VARCHAR(48) NULL,
+          item_name VARCHAR(120) NOT NULL,
+          category VARCHAR(24) NOT NULL DEFAULT 'drink',
+          qty INT NOT NULL DEFAULT 1,
+          unit_price BIGINT NOT NULL DEFAULT 0,
+          unit_cost BIGINT NOT NULL DEFAULT 0,
+          subtotal BIGINT NOT NULL DEFAULT 0,
+          cost_total BIGINT NOT NULL DEFAULT 0
+        )"
+      : "CREATE TABLE IF NOT EXISTS sale_items (
+          id VARCHAR(48) PRIMARY KEY,
+          sale_id VARCHAR(48) NOT NULL,
+          product_id VARCHAR(48) NULL,
+          item_name VARCHAR(120) NOT NULL,
+          category VARCHAR(24) NOT NULL DEFAULT 'drink',
+          qty INT NOT NULL DEFAULT 1,
+          unit_price BIGINT NOT NULL DEFAULT 0,
+          unit_cost BIGINT NOT NULL DEFAULT 0,
+          subtotal BIGINT NOT NULL DEFAULT 0,
+          cost_total BIGINT NOT NULL DEFAULT 0,
+          INDEX idx_sale_items_sale (sale_id)
+        )$tail",
+    $isSqlite
+      ? "CREATE TABLE IF NOT EXISTS expenses (
+          id VARCHAR(48) PRIMARY KEY,
+          spent_at VARCHAR(32) NOT NULL,
+          title VARCHAR(160) NOT NULL,
+          amount BIGINT NOT NULL DEFAULT 0,
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          demo TINYINT NOT NULL DEFAULT 0
+        )"
+      : "CREATE TABLE IF NOT EXISTS expenses (
+          id VARCHAR(48) PRIMARY KEY,
+          spent_at VARCHAR(32) NOT NULL,
+          title VARCHAR(160) NOT NULL,
+          amount BIGINT NOT NULL DEFAULT 0,
+          note VARCHAR(255) NOT NULL DEFAULT '',
+          staff_name VARCHAR(120) NOT NULL DEFAULT '',
+          demo TINYINT NOT NULL DEFAULT 0,
+          INDEX idx_expenses_at (spent_at)
+        )$tail",
   ];
 
   foreach ($stmts as $sql) {
@@ -163,6 +238,9 @@ function ensure_schema(PDO $pdo): void {
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_den_at ON denied(at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_at ON payments(paid_at)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_pay_member ON payments(member_id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sales_at ON sales(sold_at)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sale_items_sale ON sale_items(sale_id)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_expenses_at ON expenses(spent_at)');
   }
 
   $hasStartAt = false;

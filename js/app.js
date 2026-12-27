@@ -1,11 +1,13 @@
 // Aplikasi utama: router dan halaman-halaman.
 
 import {
-  getDb, save, saveTheme, load, onChange, newMember, findMemberById, findPlan, addAudit,
+  getDb, save, saveTheme, load, onChange, newMember, findMemberById, findPlan, findProduct, addAudit,
   replaceAll, resetAll, removeDemo, STORAGE_MODE, restoreCachedOnline, initStorage, setupOwner, login, logout,
   syncNow, scanRemote, manualCheckoutRemote, saveMemberRemote, extendMemberRemote,
   deleteMemberRemote, deleteMemberLocal, rotateMemberQrRemote, rotateMemberQrLocal,
   savePaymentRemote, recordPaymentLocal, deletePaymentRemote, deletePaymentLocal,
+  saveProductsRemote, saveProductsLocal, createSaleRemote, createSaleLocal, deleteSaleRemote, deleteSaleLocal,
+  saveExpenseRemote, recordExpenseLocal, deleteExpenseRemote, deleteExpenseLocal,
   changePasswordRemote, resetStaffPasswordRemote, verifyPasswordRemote,
   saveSettingsRemote, savePlansRemote, createStaffRemote, toggleStaffRemote,
   seedDemoRemote, clearDemoRemote, importBackupRemote, getLocalLegacySnapshot,
@@ -47,10 +49,11 @@ const NAV = [
   { group: 'Harian', items: [
     { id: 'checkin', label: 'Check-in' },
     { id: 'presence', label: 'Sedang di dalam', count: true },
+    { id: 'cashier', label: 'Kasir & Minuman' },
   ] },
   { group: 'Member', items: [{ id: 'members', label: 'Daftar member' }] },
   { group: 'Laporan', items: [
-    { id: 'reports', label: 'Laporan dan Excel' },
+    { id: 'reports', label: 'Laporan dan Excel', ownerOnly: true },
     { id: 'history', label: 'Riwayat keluar-masuk' },
   ] },
   { group: 'Sistem', items: [{ id: 'settings', label: 'Pengaturan' }] },
@@ -59,6 +62,7 @@ const NAV = [
 const VIEWS = {
   checkin: viewCheckin,
   presence: viewPresence,
+  cashier: viewCashier,
   members: viewMembers,
   member: viewMember,
   history: viewHistory,
@@ -66,7 +70,8 @@ const VIEWS = {
   settings: viewSettings,
 };
 const TITLES = {
-  checkin: 'Check-in', presence: 'Sedang di dalam', members: 'Daftar member', member: 'Profil member',
+  checkin: 'Check-in', presence: 'Sedang di dalam', cashier: 'Kasir & Minuman',
+  members: 'Daftar member', member: 'Profil member',
   history: 'Riwayat keluar-masuk', reports: 'Laporan dan Excel', settings: 'Pengaturan',
 };
 
@@ -803,15 +808,18 @@ async function route() {
 }
 
 function renderNav(active) {
-  $('#nav').innerHTML = NAV.map(
-    (g) => `<div class="nav-group"><div class="nav-label">${g.group}</div>${g.items
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
+  $('#nav').innerHTML = NAV.map((g) => {
+    const items = g.items.filter((it) => !it.ownerOnly || isOwner);
+    if (!items.length) return '';
+    return `<div class="nav-group"><div class="nav-label">${g.group}</div>${items
       .map(
         (it) => `<a href="#/${it.id}" ${it.id === active ? 'aria-current="page"' : ''}>${it.label}${
           it.count ? `<span class="count" data-presence-count>${openSessions().length}</span>` : ''
         }</a>`
       )
-      .join('')}</div>`
-  ).join('');
+      .join('')}</div>`;
+  }).join('');
   updateChrome();
 }
 
@@ -1333,6 +1341,315 @@ function viewPresence() {
         render();
       }
     );
+  });
+}
+
+/* ============================== Kasir & Minuman ============================== */
+
+function viewCashier() {
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
+  const cart = new Map();
+  let selMethod = 'Tunai';
+  let noteDraft = '';
+
+  const getDailyPlanPrice = () => {
+    const d = getDb();
+    const p = (d.plans || []).find((x) => x.id === 'p-harian' || Number(x.days) === 1);
+    return p && p.price != null ? Math.max(0, Number(p.price) || 0) : null;
+  };
+
+  const syncCartWithDb = () => {
+    const dailyPrice = getDailyPlanPrice();
+    for (const [k, item] of cart.entries()) {
+      if (item.category === 'drink') {
+        const pr = findProduct(item.productId);
+        if (pr) {
+          item.itemName = pr.name;
+          item.unitPrice = Math.max(0, Number(pr.price) || 0);
+          item.missing = false;
+        } else {
+          item.missing = true;
+        }
+      } else if (item.category === 'visit' && !isOwner && dailyPrice != null) {
+        item.unitPrice = dailyPrice;
+      }
+      cart.set(k, item);
+    }
+  };
+
+  view.innerHTML = `
+    <div class="page-head">
+      <div class="grow">
+        <h1>Kasir &amp; Minuman</h1>
+        <p>${isOwner ? 'Catat pesanan minuman, suplemen, atau fisit harian. Kelola daftar item di Pengaturan.' : 'Layani pesanan minuman, suplemen, atau fisit harian. Stok tidak dibatasi — jumlah terjual otomatis masuk ke laporan.'}</p>
+      </div>
+      ${isOwner ? '<a class="btn" href="#/settings">Kelola item di Pengaturan</a>' : ''}
+    </div>
+    <div id="cashier-body"></div>`;
+
+  const render = () => {
+    syncCartWithDb();
+    const d = getDb();
+    const products = d.products || [];
+    const dailyPrice = getDailyPlanPrice();
+    const todayKey = dateKey(new Date());
+    const todaySales = [...(d.sales || [])]
+      .filter((s) => dateKey(new Date(s.soldAt)) === todayKey)
+      .sort((a, b) => new Date(b.soldAt) - new Date(a.soldAt));
+    const todayQty = todaySales.reduce(
+      (sum, sl) => sum + (sl.items || []).reduce((q, it) => q + (Number(it.qty) || 0), 0),
+      0
+    );
+    const todayRevenue = todaySales.reduce((sum, sl) => sum + (Number(sl.totalAmount) || 0), 0);
+
+    const cartEntries = [...cart.values()];
+    const totalCart = cartEntries.reduce((sum, it) => sum + (it.missing ? 0 : it.qty * it.unitPrice), 0);
+    const totalItems = cartEntries.reduce((sum, it) => sum + (it.missing ? 0 : it.qty), 0);
+    const visitInCart = cart.get('visit');
+
+    $('#cashier-body').innerHTML = `
+      <div class="cashier-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Pilih Item Pesanan</h2>
+            <span class="muted">Stok bebas / tidak dibatasi</span>
+          </div>
+          <div class="panel-body" style="display:grid;gap:14px">
+            <div class="prod-grid">
+              <button type="button" class="prod-btn prod-btn--visit" data-add-visit>
+                ${visitInCart ? `<span class="prod-badge">x${visitInCart.qty}</span>` : ''}
+                <b>+ Fisit / Visit Harian</b>
+                <span>${dailyPrice != null ? rupiah(dailyPrice) : 'Isi nominal di keranjang'}</span>
+              </button>
+              ${products.map((p) => {
+                const inCart = cart.get(`p:${p.id}`);
+                return `<button type="button" class="prod-btn" data-add-prod="${esc(p.id)}">
+                  ${inCart ? `<span class="prod-badge">x${inCart.qty}</span>` : ''}
+                  <b>${esc(p.name)}</b>
+                  <span>${rupiah(p.price)}</span>
+                </button>`;
+              }).join('')}
+            </div>
+            ${!products.length ? `<div class="notice">${isOwner ? 'Belum ada item minuman/suplemen terdaftar. Tambahkan di <a href="#/settings">Pengaturan &rarr; Paket Minuman &amp; Suplemen</a>.' : 'Daftar minuman &amp; suplemen belum diisi oleh Owner. Hubungi Owner jika ada item yang perlu ditambahkan.'}</div>` : ''}
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>Keranjang Pesanan</h2>
+            <span class="muted">${totalItems} item</span>
+          </div>
+          <div class="panel-body" style="display:grid;gap:14px">
+            ${cartEntries.length ? `
+              <div class="cart-list">
+                ${cartEntries.map((it) => `
+                  <div class="cart-row">
+                    <div class="cart-row-info">
+                      <b>${esc(it.itemName)}${it.missing ? ' <span class="chip bad">Dihapus Owner</span>' : ''}</b>
+                      <small>
+                        ${it.category === 'visit' && (isOwner || dailyPrice == null)
+                          ? `<label style="display:inline-flex;align-items:center;gap:6px;margin-top:4px">Harga Rp <input type="number" min="0" step="500" data-visit-price value="${it.unitPrice}" style="width:105px;padding:4px 8px"></label>`
+                          : `${rupiah(it.unitPrice)} / pcs`}
+                      </small>
+                    </div>
+                    <div class="cart-sub">${rupiah(it.missing ? 0 : it.qty * it.unitPrice)}</div>
+                    <div class="cart-qty">
+                      <button type="button" class="btn small" data-dec="${esc(it.key)}" aria-label="Kurangi ${esc(it.itemName)}">−</button>
+                      <input type="number" min="1" max="999" value="${it.qty}" data-qty="${esc(it.key)}" aria-label="Jumlah ${esc(it.itemName)}">
+                      <button type="button" class="btn small" data-inc="${esc(it.key)}" aria-label="Tambah ${esc(it.itemName)}">+</button>
+                    </div>
+                    <button type="button" class="btn small danger cart-del" data-rem="${esc(it.key)}" aria-label="Hapus ${esc(it.itemName)}">×</button>
+                  </div>`).join('')}
+              </div>` : `<div class="empty" style="padding:18px 12px"><strong>Keranjang masih kosong.</strong><p>Ketuk minuman, suplemen, atau Fisit di sebelah kiri untuk menambahkan pesanan.</p></div>`}
+
+            <div class="grid-2">
+              <label class="field">Metode pembayaran
+                <select id="c-method">${PAY_METHODS.map((m) => `<option ${m === selMethod ? 'selected' : ''}>${m}</option>`).join('')}</select>
+              </label>
+              <label class="field">Catatan (opsional)
+                <input id="c-note" type="text" maxlength="120" value="${esc(noteDraft)}" placeholder="Nama tamu / catatan order">
+              </label>
+            </div>
+
+            <div class="cashier-total">
+              <div>
+                <div class="muted" style="font-size:12px">Total bayar</div>
+                <b>${rupiah(totalCart)}</b>
+              </div>
+              <div class="row">
+                ${cartEntries.length ? '<button type="button" class="btn" id="c-clear">Kosongkan</button>' : ''}
+                <button type="button" class="btn primary" id="c-submit" ${cartEntries.length ? '' : 'disabled'}>Catat Pesanan</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel" style="margin-top:18px">
+        <div class="panel-head">
+          <h2>Pesanan Kasir Hari Ini</h2>
+          <strong>${todaySales.length} transaksi · ${todayQty} item · ${rupiah(todayRevenue)}</strong>
+        </div>
+        ${todaySales.length ? `
+          <div class="table-wrap" style="max-height:380px">
+            <table>
+              <thead>
+                <tr><th>Jam</th><th>Pesanan</th><th class="r">Qty</th><th>Metode</th><th class="r">Total</th><th>Kasir</th>${isOwner ? '<th class="r">Aksi</th>' : ''}</tr>
+              </thead>
+              <tbody>
+                ${todaySales.map((sl) => {
+                  const t = new Date(sl.soldAt);
+                  const qtySum = (sl.items || []).reduce((q, it) => q + (Number(it.qty) || 0), 0);
+                  const desc = (sl.items || []).map((it) => `${esc(it.itemName)} ×${it.qty}`).join(', ');
+                  return `<tr>
+                    <td>${timeStr(t, false)}</td>
+                    <td><b>${desc || '—'}</b>${sl.note ? `<div class="muted" style="font-size:12px">${esc(sl.note)}</div>` : ''}</td>
+                    <td class="r">${qtySum}</td>
+                    <td>${esc(sl.method)}</td>
+                    <td class="r"><b>${rupiah(sl.totalAmount)}</b></td>
+                    <td>${esc(sl.staff || '—')}</td>
+                    ${isOwner ? `<td class="r"><button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button></td>` : ''}
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>` : `<div class="empty"><strong>Belum ada pesanan kasir hari ini.</strong><p>Pesanan yang dicatat lewat kasir langsung muncul di sini dan masuk ke rekap Excel harian Owner.</p></div>`}
+      </section>`;
+  };
+
+  render();
+  onSyncView = () => render();
+
+  view.addEventListener('click', async (e) => {
+    const addVisit = e.target.closest('[data-add-visit]');
+    if (addVisit) {
+      const cur = cart.get('visit');
+      const dailyPrice = getDailyPlanPrice() ?? 0;
+      if (cur) cur.qty = Math.min(999, cur.qty + 1);
+      else cart.set('visit', { key: 'visit', productId: null, category: 'visit', itemName: 'Fisit / Visit Harian', qty: 1, unitPrice: dailyPrice });
+      render();
+      return;
+    }
+
+    const addProd = e.target.closest('[data-add-prod]');
+    if (addProd) {
+      const pr = findProduct(addProd.dataset.addProd);
+      if (!pr) { toast('Item sudah dihapus.'); return; }
+      const key = `p:${pr.id}`;
+      const cur = cart.get(key);
+      if (cur) cur.qty = Math.min(999, cur.qty + 1);
+      else cart.set(key, { key, productId: pr.id, category: 'drink', itemName: pr.name, qty: 1, unitPrice: Math.max(0, Number(pr.price) || 0) });
+      render();
+      return;
+    }
+
+    const incBtn = e.target.closest('[data-inc]');
+    if (incBtn) {
+      const cur = cart.get(incBtn.dataset.inc);
+      if (cur) { cur.qty = Math.min(999, cur.qty + 1); render(); }
+      return;
+    }
+
+    const decBtn = e.target.closest('[data-dec]');
+    if (decBtn) {
+      const key = decBtn.dataset.dec;
+      const cur = cart.get(key);
+      if (cur) {
+        if (cur.qty <= 1) cart.delete(key);
+        else cur.qty -= 1;
+        render();
+      }
+      return;
+    }
+
+    const remBtn = e.target.closest('[data-rem]');
+    if (remBtn) {
+      cart.delete(remBtn.dataset.rem);
+      render();
+      return;
+    }
+
+    if (e.target.closest('#c-clear')) {
+      cart.clear();
+      noteDraft = '';
+      render();
+      return;
+    }
+
+    const submitBtn = e.target.closest('#c-submit');
+    if (submitBtn) {
+      syncCartWithDb();
+      const validItems = [...cart.values()].filter((x) => !x.missing && x.qty > 0);
+      if (!validItems.length) { toast('Keranjang kosong atau item tidak tersedia.'); return; }
+      const items = validItems.map((x) => (
+        x.category === 'visit'
+          ? { category: 'visit', itemName: 'Fisit / Visit Harian', qty: x.qty, unitPrice: Math.max(0, Number(x.unitPrice) || 0) }
+          : { category: 'drink', productId: x.productId, qty: x.qty }
+      ));
+      submitBtn.disabled = true; submitBtn.textContent = 'Menyimpan...';
+      try {
+        if (STORAGE_MODE.online) await createSaleRemote({ items, method: selMethod, note: noteDraft });
+        else createSaleLocal({ items, method: selMethod, note: noteDraft });
+        const totalPaid = validItems.reduce((s, x) => s + x.qty * x.unitPrice, 0);
+        cart.clear();
+        noteDraft = '';
+        toast(`Pesanan dicatat: ${rupiah(totalPaid)}.`);
+        render();
+      } catch (err) {
+        toast(err.message || String(err), 5000);
+        submitBtn.disabled = false; submitBtn.textContent = 'Catat Pesanan';
+      }
+      return;
+    }
+
+    const delSale = e.target.closest('[data-del-sale]');
+    if (delSale && isOwner) {
+      const ok = await confirmDialog({
+        title: 'Hapus pesanan kasir?',
+        body: 'Data transaksi ini akan dihapus dari laporan dan Excel.',
+        confirmLabel: 'Hapus',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        if (STORAGE_MODE.online) await deleteSaleRemote(delSale.dataset.delSale);
+        else deleteSaleLocal(delSale.dataset.delSale);
+        toast('Pesanan kasir dihapus.');
+        render();
+      } catch (err) {
+        toast(err.message || String(err), 5000);
+      }
+    }
+  });
+
+  view.addEventListener('change', (e) => {
+    if (e.target.id === 'c-method') { selMethod = e.target.value; return; }
+    if (e.target.matches('[data-qty]')) {
+      const cur = cart.get(e.target.dataset.qty);
+      if (!cur) return;
+      cur.qty = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
+      render();
+      return;
+    }
+    if (e.target.matches('[data-visit-price]')) {
+      const cur = cart.get('visit');
+      if (!cur) return;
+      cur.unitPrice = Math.max(0, Math.round(Number(e.target.value) || 0));
+      render();
+    }
+  });
+
+  view.addEventListener('input', (e) => {
+    if (e.target.id === 'c-note') { noteDraft = e.target.value; return; }
+    if (e.target.matches('[data-qty]')) {
+      const cur = cart.get(e.target.dataset.qty);
+      if (cur && e.target.value !== '') cur.qty = Math.max(1, Math.min(999, Math.round(Number(e.target.value) || 1)));
+      return;
+    }
+    if (e.target.matches('[data-visit-price]')) {
+      const cur = cart.get('visit');
+      if (cur && e.target.value !== '') cur.unitPrice = Math.max(0, Math.round(Number(e.target.value) || 0));
+    }
   });
 }
 
@@ -1940,18 +2257,40 @@ const repState = { kind: 'day', anchor: null };
 const KIND_LABEL = { day: 'Hari', week: 'Minggu', month: 'Bulan', year: 'Tahun' };
 
 async function viewReports(_arg, isStale = () => false) {
+  const isOwner = !STORAGE_MODE.online || STORAGE_MODE.user?.role === 'owner';
+  if (!isOwner) {
+    view.innerHTML = `
+      <div class="page-head"><div class="grow"><h1>Laporan dan Excel</h1><p>Rekap keuangan, catatan modal, dan unduhan Excel khusus akun Owner.</p></div></div>
+      <div class="panel"><div class="empty">
+        <strong>Halaman ini khusus Owner.</strong>
+        <p>Akun Staf / Kasir hanya melayani check-in dan pesanan kasir. Hubungi Owner untuk melihat laporan pendapatan atau mengunduh Excel.</p>
+        <div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/cashier">Buka Kasir &amp; Minuman</a></div>
+      </div></div>`;
+    return;
+  }
+
   const {
-    periodRange, sessionsIn, deniedIn, paymentsIn, summarize, summarizePayments,
+    periodRange, sessionsIn, deniedIn, paymentsIn, salesIn, expensesIn,
+    summarize, summarizePeriodFinance,
     distribution, distributionQuestion, memberRecap, countableDuration,
   } = await loadReport();
   if (isStale()) return;
+
   repState.anchor ??= startOfDay(new Date());
-  const years = new Set([new Date().getFullYear()]);
-  getDb().sessions.forEach((s) => years.add(new Date(s.in).getFullYear()));
-  const yearOpts = [...years].sort().reverse();
+  const now = new Date();
+  const collectYears = () => {
+    const db = getDb();
+    const ys = new Set([new Date().getFullYear()]);
+    (db.sessions || []).forEach((s) => ys.add(new Date(s.in).getFullYear()));
+    (db.payments || []).forEach((p) => ys.add(new Date(p.paidAt).getFullYear()));
+    (db.sales || []).forEach((s) => ys.add(new Date(s.soldAt).getFullYear()));
+    (db.expenses || []).forEach((e) => ys.add(new Date(e.spentAt).getFullYear()));
+    return [...ys].sort((a, b) => b - a);
+  };
+  const yearOpts = collectYears();
 
   view.innerHTML = `
-    <div class="page-head"><div class="grow"><h1>Laporan dan Excel</h1><p>Rekap per hari, minggu, bulan, dan tahun. Semua angka dihitung dari log keluar-masuk.</p></div></div>
+    <div class="page-head"><div class="grow"><h1>Laporan dan Excel</h1><p>Rekap absensi, kasir, fisit, minuman, modal, laba bersih, serta ekspor Excel tahunan dan kas harian bulanan.</p></div></div>
     <div class="row" style="margin-bottom:16px">
       <div class="seg" role="group" aria-label="Periode">${Object.entries(KIND_LABEL).map(([k, l]) => `<button type="button" data-kind="${k}" aria-pressed="${repState.kind === k}">${l}</button>`).join('')}</div>
       <button class="btn" id="prev" type="button" aria-label="Periode sebelumnya">‹ Sebelumnya</button>
@@ -1961,15 +2300,49 @@ async function viewReports(_arg, isStale = () => false) {
       <input id="anchor" type="date" style="max-width:190px">
     </div>
     <div id="rep"></div>
-    <section class="panel" style="margin-top:20px">
-      <div class="panel-head"><h2>Unduh Excel</h2></div>
+
+    <form class="panel" id="f-expense" style="margin-top:20px">
+      <div class="panel-head"><h2>Catat Modal &amp; Pengeluaran (Khusus Owner)</h2><span class="muted">Mengurangi hasil bersih harian &amp; Excel bulanan</span></div>
       <div class="panel-body" style="display:grid;gap:12px">
-        <p>File Excel berisi: <b>Log Kunjungan</b> (nama, tanggal, jam masuk, jam keluar, durasi), <b>Penolakan</b>, <b>Pembayaran</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>. Total kunjungan memakai rumus dari log, jadi selalu cocok dengan data mentah.</p>
-        <div class="row">
-          <label class="field" style="width:140px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
-          <button class="btn primary" id="xl" type="button" style="align-self:flex-end">Unduh Excel (.xlsx)</button>
+        <div class="grid-2">
+          <label class="field">Keterangan belanja / modal<input name="title" type="text" required placeholder="Contoh: Kulak air mineral 2 dus / Galon / Listrik"></label>
+          <label class="field">Nominal modal (Rp)<input name="amount" type="number" min="0" required placeholder="Contoh: 50000"></label>
         </div>
-        <p class="muted">${STORAGE_MODE.online ? 'Semua data tersimpan di database online dan dapat diunduh menjadi file Excel (.xlsx) kapan saja.' : 'Mode demo: Google Sheets otomatis belum aktif. Unduh file Excel (.xlsx) di atas untuk membuka di Excel atau Google Sheets.'}</p>
+        <div class="grid-2">
+          <label class="field">Tanggal pengeluaran<input name="spentDate" type="date" required value="${dateKey(now)}"></label>
+          <label class="field">Catatan tambahan (opsional)<input name="note" type="text" placeholder="Nomor nota / supplier"></label>
+        </div>
+        <div><button class="btn primary" type="submit">+ Catat Modal</button></div>
+      </div>
+    </form>
+
+    <section class="panel" style="margin-top:20px">
+      <div class="panel-head"><h2>Unduh Excel (.xlsx)</h2><span class="muted">Terbuka rapi di Microsoft Excel &amp; Google Sheets</span></div>
+      <div class="panel-body" style="display:grid;gap:18px">
+        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface-2)">
+          <div>
+            <strong>1. Laporan Kas Harian Bulanan (Senin–Minggu)</strong>
+            <p class="muted" style="margin-top:4px">File terpisah berisi tanggal 1 s.d. akhir bulan pilihan Anda lengkap dengan subtotal mingguan (Senin–Minggu): Fisit, Daftar/Perpanjang Member, Jumlah (Qty) &amp; Omzet Minuman per item, Modal/Pengeluaran, dan Hasil Bersih memakai rumus otomatis.</p>
+          </div>
+          <div class="row">
+            <label class="field" style="width:165px">Bulan<select id="xl-month">${MONTHS.map((m, i) => `<option value="${i}" ${i === now.getMonth() ? 'selected' : ''}>${m}</option>`).join('')}</select></label>
+            <label class="field" style="width:130px">Tahun<select id="xl-monthly-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
+            <button class="btn primary" id="xl-monthly" type="button" style="align-self:flex-end">Unduh Kas Harian Bulanan (.xlsx)</button>
+          </div>
+        </div>
+
+        <div style="display:grid;gap:10px;padding:14px;border:1px solid var(--border);border-radius:var(--radius-sm)">
+          <div>
+            <strong>2. Laporan Lengkap Absensi Tahunan (11 Sheet)</strong>
+            <p class="muted" style="margin-top:4px">Berisi: <b>Log Kunjungan</b>, <b>Penolakan</b>, <b>Pembayaran</b>, <b>Rekap Harian, Mingguan, Bulanan, Tahunan</b>, <b>Rekap Member</b>, <b>Jam Ramai</b>, dan <b>Member</b>.</p>
+          </div>
+          <div class="row">
+            <label class="field" style="width:130px">Tahun<select id="xl-year">${yearOpts.map((y) => `<option>${y}</option>`).join('')}</select></label>
+            <button class="btn" id="xl" type="button" style="align-self:flex-end">Unduh Excel Tahunan (.xlsx)</button>
+          </div>
+        </div>
+
+        <p class="muted">${STORAGE_MODE.online ? 'Semua data tersimpan di database online dan dapat diunduh menjadi file Excel (.xlsx) kapan saja.' : 'Mode demo: Data tersimpan lokal di browser ini dan siap diekspor ke Excel (.xlsx).'}</p>
       </div>
     </section>`;
 
@@ -1977,27 +2350,83 @@ async function viewReports(_arg, isStale = () => false) {
     const r = periodRange(repState.kind, repState.anchor);
     $('#anchor').value = dateKey(repState.anchor);
     $$('[data-kind]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.kind === repState.kind)));
+
     const ses = sessionsIn(r.from, r.to);
     const den = deniedIn(r.from, r.to);
     const pays = paymentsIn(r.from, r.to);
-    const paySm = summarizePayments(pays);
+    const sls = salesIn(r.from, r.to);
+    const exps = expensesIn(r.from, r.to);
+    const fin = summarizePeriodFinance({ payments: pays, sales: sls, expenses: exps, plans: getDb().plans });
+
     const sm = summarize(ses);
     const dist = distribution(repState.kind, r, ses);
     const max = Math.max(1, ...dist.map((x) => x.count));
     const top = memberRecap(ses).filter((x) => x.visits > 0).slice(0, 5);
-    const hasData = ses.length > 0;
-    const payHtml = pays.length ? `
+    const hasVisits = ses.length > 0;
+    const hasFinance = pays.length > 0 || sls.length > 0 || exps.length > 0;
+
+    const financeHtml = hasFinance ? `
       <section class="panel" style="margin-top:16px">
-        <div class="panel-head"><h3>Pendapatan periode ini</h3><strong>${rupiah(paySm.totalAmount)} · ${paySm.count} transaksi</strong></div>
-        <div class="panel-body" style="display:grid;gap:12px">
-          <div class="pay-pills">${Object.entries(paySm.byMethod).map(([mth, amt]) => `<span class="pay-pill"><span>${esc(mth)}</span><b>${rupiah(amt)}</b></span>`).join('')}</div>
-          <div class="table-wrap" style="max-height:280px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Paket</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th></tr></thead><tbody>${[...pays].reverse().slice(0, 30).map((p) => { const t = new Date(p.paidAt); const mb = findMemberById(p.memberId); return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${esc(mb?.name ?? '?')}</td><td>${esc(p.planName || '—')}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td></tr>`; }).join('')}</tbody></table></div>
+        <div class="panel-head">
+          <h3>Ringkasan Keuangan &amp; Kasir</h3>
+          <strong>Hasil bersih: ${rupiah(fin.netTotal)}</strong>
         </div>
-      </section>` : '';
+        <div class="panel-body" style="display:grid;gap:14px">
+          <dl class="summary">
+            <div><dt>Fisit / Harian</dt><dd>${rupiah(fin.visitAmount)}</dd><small class="muted">${fin.visitCount} transaksi</small></div>
+            <div><dt>Member / Perpanjang</dt><dd>${rupiah(fin.memberAmount)}</dd><small class="muted">${fin.memberCount} transaksi</small></div>
+            <div><dt>Minuman &amp; Suplemen</dt><dd>${rupiah(fin.drinkAmount)}</dd><small class="muted">${fin.drinkQty} pcs terjual</small></div>
+            <div><dt>Total Pendapatan</dt><dd>${rupiah(fin.totalRevenue)}</dd></div>
+            <div><dt>Total Modal</dt><dd>${rupiah(fin.totalCost)}</dd><small class="muted">HPP ${rupiah(fin.drinkCost)} + Belanja ${rupiah(fin.expenseAmount)}</small></div>
+            <div><dt>Hasil Bersih</dt><dd>${rupiah(fin.netTotal)}</dd></div>
+          </dl>
+          ${Object.keys(fin.byMethod).length ? `<div class="pay-pills">${Object.entries(fin.byMethod).map(([mth, amt]) => `<span class="pay-pill"><span>${esc(mth)}</span><b>${rupiah(amt)}</b></span>`).join('')}</div>` : ''}
+        </div>
+      </section>
+
+      ${sls.length ? `
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>Qty Minuman &amp; Suplemen Terjual</h3><span class="muted">${fin.drinkQty} pcs</span></div>
+        ${fin.productRecap.length ? `
+          <div class="table-wrap" style="max-height:320px"><table>
+            <thead><tr><th>Item</th><th class="r">Qty Terjual</th><th class="r">Omzet</th><th class="r">Modal HPP</th><th class="r">Laba</th></tr></thead>
+            <tbody>${fin.productRecap.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td class="r"><b>${p.qty}</b></td><td class="r">${rupiah(p.revenue)}</td><td class="r">${rupiah(p.cost)}</td><td class="r"><b>${rupiah(p.revenue - p.cost)}</b></td></tr>`).join('')}</tbody>
+          </table></div>` : '<div class="empty"><p>Tidak ada item minuman pada transaksi kasir periode ini (hanya fisit).</p></div>'}
+      </section>
+
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>Histori Pesanan Kasir</h3><span class="muted">${sls.length} transaksi</span></div>
+        <div class="table-wrap" style="max-height:340px"><table>
+          <thead><tr><th>Waktu</th><th>Item &amp; Qty</th><th>Metode</th><th class="r">Total</th><th>Kasir</th><th class="r">Aksi</th></tr></thead>
+          <tbody>${[...sls].reverse().slice(0, 50).map((sl) => {
+            const t = new Date(sl.soldAt);
+            const desc = (sl.items || []).map((it) => `${esc(it.itemName)} ×${it.qty}`).join(', ');
+            return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${desc}${sl.note ? `<div class="muted" style="font-size:12px">${esc(sl.note)}</div>` : ''}</td><td>${esc(sl.method)}</td><td class="r"><b>${rupiah(sl.totalAmount)}</b></td><td>${esc(sl.staff || '—')}</td><td class="r"><button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button></td></tr>`;
+          }).join('')}</tbody>
+        </table></div>
+      </section>` : ''}
+
+      ${exps.length ? `
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>Modal &amp; Pengeluaran Periode Ini</h3><strong>${rupiah(fin.expenseAmount)}</strong></div>
+        <div class="table-wrap" style="max-height:260px"><table>
+          <thead><tr><th>Tanggal</th><th>Keterangan</th><th>Catatan</th><th class="r">Nominal</th><th>Petugas</th><th class="r">Aksi</th></tr></thead>
+          <tbody>${[...exps].reverse().map((ex) => {
+            const t = new Date(ex.spentAt);
+            return `<tr><td>${fmtDate(t)}</td><td><b>${esc(ex.title)}</b></td><td>${esc(ex.note || '—')}</td><td class="r"><b>${rupiah(ex.amount)}</b></td><td>${esc(ex.staff || '—')}</td><td class="r"><button type="button" class="btn small danger" data-del-exp="${esc(ex.id)}">Hapus</button></td></tr>`;
+          }).join('')}</tbody>
+        </table></div>
+      </section>` : ''}
+
+      ${pays.length ? `
+      <section class="panel" style="margin-top:16px">
+        <div class="panel-head"><h3>Pembayaran Member Periode Ini</h3><strong>${rupiah(fin.visitCount || fin.memberCount ? pays.reduce((s, p) => s + (Number(p.amount) || 0), 0) : 0)} · ${pays.length} transaksi</strong></div>
+        <div class="table-wrap" style="max-height:280px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Paket</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th></tr></thead><tbody>${[...pays].reverse().slice(0, 40).map((p) => { const t = new Date(p.paidAt); const mb = findMemberById(p.memberId); return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${esc(mb?.name ?? '?')}</td><td>${esc(p.planName || '—')}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td></tr>`; }).join('')}</tbody></table></div>
+      </section>` : ''}` : '';
 
     $('#rep').innerHTML = `
       <h2 style="margin-bottom:10px">${esc(r.label)}</h2>
-      ${hasData ? `
+      ${hasVisits ? `
       <dl class="summary">
         <div><dt>Total kunjungan</dt><dd>${sm.total}</dd></div>
         <div><dt>Member berbeda</dt><dd>${sm.unique}</dd></div>
@@ -2005,7 +2434,7 @@ async function viewReports(_arg, isStale = () => false) {
         <div><dt>Puncak di dalam</dt><dd>${sm.peak} <small>orang</small></dd></div>
         <div><dt>Jam tersibuk</dt><dd>${sm.busiestHour != null ? `${pad(sm.busiestHour)}.00` : '—'}</dd></div>
         <div><dt>Ditolak</dt><dd>${den.length}</dd></div>
-        <div><dt>Pendapatan</dt><dd>${rupiah(paySm.totalAmount)}</dd></div>
+        <div><dt>Total omzet</dt><dd>${rupiah(fin.totalRevenue)}</dd></div>
       </dl>
       <p class="muted" style="margin-top:6px">Rata-rata durasi tidak menghitung ${sm.auto} sesi yang ditutup otomatis${sm.stillInside ? ` dan ${sm.stillInside} yang masih di dalam` : ''}.</p>
       <section class="panel" style="margin-top:16px">
@@ -2015,29 +2444,115 @@ async function viewReports(_arg, isStale = () => false) {
       <div class="layout-2col" style="margin-top:16px">
         <section class="panel"><div class="panel-head"><h3>Paling sering hadir</h3></div><div class="table-wrap"><table><thead><tr><th>Member</th><th class="r">Hadir</th><th class="r">Jam latihan</th></tr></thead><tbody>${top.map((x) => `<tr><td>${esc(x.member.name)}</td><td class="r">${x.visits}</td><td class="r">${fmtDur(x.ms)}</td></tr>`).join('')}</tbody></table></div></section>
         <section class="panel"><div class="panel-head"><h3>Kunjungan pada periode ini</h3><span class="muted">${ses.length > 60 ? '60 terbaru dari ' + ses.length : ses.length + ' sesi'}</span></div><div class="table-wrap" style="max-height:420px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Masuk</th><th>Keluar</th><th>Durasi</th></tr></thead><tbody>${[...ses].reverse().slice(0, 60).map((s) => { const t = new Date(s.in); const m = findMemberById(s.memberId); const du = countableDuration(s); return `<tr><td>${fmtDate(t)}</td><td>${esc(m?.name ?? '?')}</td><td>${timeStr(t)}</td><td>${s.out ? timeStr(new Date(s.out)) : '—'}</td><td>${s.outType === 'auto' ? '<span class="muted">Otomatis</span>' : du != null ? fmtDur(du) : '—'}</td></tr>`; }).join('')}</tbody></table></div></section>
-      </div>` : `<div class="panel"><div class="empty"><strong>Belum ada kunjungan pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK di halaman Check-in. Untuk mencoba tampilan laporan, isi data demo di Pengaturan.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/settings">Pengaturan</a></div></div></div>`}
-      ${payHtml}`;
+      </div>` : (!hasFinance ? `<div class="panel"><div class="empty"><strong>Belum ada kunjungan maupun transaksi pada ${esc(r.label.toLowerCase())}.</strong><p>Data muncul setelah member scan MASUK, melakukan pembayaran, atau ada pesanan di Kasir.</p><div class="row"><a class="btn primary" href="#/checkin">Ke Check-in</a><a class="btn" href="#/cashier">Buka Kasir</a></div></div></div>` : '<div class="notice">Belum ada scan absensi pada periode ini, namun transaksi keuangan tetap ditampilkan di bawah.</div>')}
+      ${financeHtml}`;
   };
   render();
-  onSyncView = () => {
-    const sel = $('#xl-year');
-    const prev = sel.value;
-    const ys = new Set([new Date().getFullYear()]);
-    getDb().sessions.forEach((s) => ys.add(new Date(s.in).getFullYear()));
-    const opts = [...ys].sort().reverse();
-    sel.innerHTML = opts.map((y) => `<option>${y}</option>`).join('');
-    if (opts.some((y) => String(y) === prev)) sel.value = prev;
-    render();
-  };
 
-  view.addEventListener('click', (e) => {
+  const refreshYearSelects = () => {
+    const opts = collectYears();
+    for (const selId of ['#xl-year', '#xl-monthly-year']) {
+      const sel = $(selId);
+      if (!sel) continue;
+      const prev = sel.value;
+      sel.innerHTML = opts.map((y) => `<option>${y}</option>`).join('');
+      if (opts.some((y) => String(y) === prev)) sel.value = prev;
+    }
+  };
+  onSyncView = () => { refreshYearSelects(); render(); };
+
+  view.addEventListener('click', async (e) => {
     const k = e.target.closest('[data-kind]');
-    if (k) { repState.kind = k.dataset.kind; render(); }
+    if (k) { repState.kind = k.dataset.kind; render(); return; }
+
+    const delSale = e.target.closest('[data-del-sale]');
+    if (delSale) {
+      const ok = await confirmDialog({
+        title: 'Hapus pesanan kasir?',
+        body: 'Transaksi ini akan dihapus dari laporan dan Excel.',
+        confirmLabel: 'Hapus',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        if (STORAGE_MODE.online) await deleteSaleRemote(delSale.dataset.delSale);
+        else deleteSaleLocal(delSale.dataset.delSale);
+        toast('Pesanan kasir dihapus.');
+        render();
+      } catch (err) {
+        toast(err.message || String(err), 5000);
+      }
+      return;
+    }
+
+    const delExp = e.target.closest('[data-del-exp]');
+    if (delExp) {
+      const ok = await confirmDialog({
+        title: 'Hapus catatan modal?',
+        body: 'Pengeluaran ini akan dihapus dari laporan dan Excel.',
+        confirmLabel: 'Hapus',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        if (STORAGE_MODE.online) await deleteExpenseRemote(delExp.dataset.delExp);
+        else deleteExpenseLocal(delExp.dataset.delExp);
+        toast('Catatan modal dihapus.');
+        render();
+      } catch (err) {
+        toast(err.message || String(err), 5000);
+      }
+    }
   });
+
+  $('#f-expense').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const fd = new FormData(form);
+    const title = String(fd.get('title') || '').trim();
+    const amount = Math.max(0, Number(fd.get('amount') || 0));
+    const spentDate = String(fd.get('spentDate') || dateKey(new Date()));
+    const note = String(fd.get('note') || '').trim();
+    if (!title) { toast('Keterangan modal wajib diisi.'); return; }
+    const spentAt = spentDate === dateKey(new Date())
+      ? toLocalIso(new Date())
+      : toLocalIso(parseLocalDateTime(spentDate, '12:00'));
+    const btn = $('[type=submit]', form);
+    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    try {
+      if (STORAGE_MODE.online) await saveExpenseRemote({ title, amount, note, spentAt });
+      else recordExpenseLocal({ title, amount, note, spentAt });
+      form.reset();
+      $('[name=spentDate]', form).value = dateKey(new Date());
+      toast(`Modal dicatat: ${rupiah(amount)}.`);
+      render();
+    } catch (err) {
+      toast(err.message || String(err), 5000);
+    } finally {
+      btn.disabled = false; btn.textContent = '+ Catat Modal';
+    }
+  });
+
   $('#prev').addEventListener('click', () => { repState.anchor = periodRange(repState.kind, repState.anchor).prev; render(); });
   $('#next').addEventListener('click', () => { repState.anchor = periodRange(repState.kind, repState.anchor).next; render(); });
   $('#today').addEventListener('click', () => { repState.anchor = startOfDay(new Date()); render(); });
   $('#anchor').addEventListener('change', (e) => { if (e.target.value) { repState.anchor = parseDateKey(e.target.value); render(); } });
+
+  $('#xl-monthly').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Menyiapkan file...';
+    try {
+      const { downloadMonthlyCashExcel } = await loadExcel();
+      const name = await downloadMonthlyCashExcel(Number($('#xl-monthly-year').value), Number($('#xl-month').value));
+      toast(`File ${name} diunduh.`);
+    } catch (err) {
+      toast(`Gagal membuat Excel bulanan: ${err.message}`, 6000);
+      console.error(err);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Unduh Kas Harian Bulanan (.xlsx)';
+    }
+  });
+
   $('#xl').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = 'Menyiapkan file...';
@@ -2049,7 +2564,7 @@ async function viewReports(_arg, isStale = () => false) {
       toast(`Gagal membuat Excel: ${err.message}`, 6000);
       console.error(err);
     } finally {
-      btn.disabled = false; btn.textContent = 'Unduh Excel (.xlsx)';
+      btn.disabled = false; btn.textContent = 'Unduh Excel Tahunan (.xlsx)';
     }
   });
 }
@@ -2186,6 +2701,12 @@ function viewSettings() {
         <p class="muted">Isi harga sesuai gym Anda. Harga yang kosong tidak ditampilkan.</p>
         <div id="plans" style="display:grid;gap:8px"></div>
         <div><button class="btn primary" type="submit">Simpan paket</button></div>
+      </div></form>
+
+      <form class="panel" id="f-products"><div class="panel-head"><h2>Paket Minuman &amp; Suplemen</h2><button class="btn small" id="add-prod" type="button">Tambah item</button></div><div class="panel-body" style="display:grid;gap:12px">
+        <p class="muted">Daftar pilihan untuk halaman Kasir (stok bebas / tidak dibatasi). Isi Nama item, Harga jual, dan Modal/pcs opsional agar laba dan modal terhitung di Excel.</p>
+        <div id="products" style="display:grid;gap:8px"></div>
+        <div><button class="btn primary" type="submit">Simpan produk</button></div>
       </div></form>
 
       <section class="panel"><div class="panel-head"><h2>Penyimpanan dan sinkronisasi</h2></div><div class="panel-body" style="display:grid;gap:12px">
@@ -2401,6 +2922,60 @@ function viewSettings() {
       toast(`Gagal menyimpan paket: ${err.message}`, 5000);
     } finally {
       btn.disabled = false; btn.textContent = 'Simpan paket';
+    }
+  });
+
+  const prodsEl = $('#products');
+  const drawProducts = (rows) => {
+    prodsEl.innerHTML = rows.length
+      ? rows.map((p, i) => `
+        <div class="plan-row" data-prod-row="${i}">
+          <label class="field">Nama minuman / suplemen<input name="n" type="text" required value="${esc(p.name)}" placeholder="Contoh: Air Mineral 600ml"></label>
+          <label class="field">Harga jual (Rp)<input name="p" type="number" min="0" required value="${p.price ?? 0}"></label>
+          <label class="field">Modal / pcs (Rp)<input name="c" type="number" min="0" value="${p.cost ?? 0}" placeholder="0"></label>
+          <button class="btn small danger" type="button" data-del-prod="${i}" aria-label="Hapus item ${esc(p.name)}">Hapus</button>
+        </div>`).join('')
+      : '<p class="muted">Belum ada item. Klik <b>Tambah item</b> untuk menambahkan minuman atau suplemen ke halaman Kasir.</p>';
+  };
+  let prodRows = (d.products || []).map((p) => ({ ...p }));
+  drawProducts(prodRows);
+  const readProdRows = () => $$('[data-prod-row]', prodsEl).map((row, i) => ({
+    id: prodRows[i].id,
+    name: $('[name=n]', row).value.trim(),
+    price: Math.max(0, Math.round(Number($('[name=p]', row).value) || 0)),
+    cost: Math.max(0, Math.round(Number($('[name=c]', row).value) || 0)),
+  }));
+  $('#add-prod').addEventListener('click', () => {
+    prodRows = readProdRows();
+    prodRows.push({ id: 'pr-' + Math.random().toString(36).slice(2, 8), name: '', price: 5000, cost: 0 });
+    drawProducts(prodRows);
+  });
+  prodsEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-del-prod]');
+    if (!b) return;
+    prodRows = readProdRows();
+    prodRows.splice(Number(b.dataset.delProd), 1);
+    drawProducts(prodRows);
+  });
+  $('#f-products').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const rows = readProdRows();
+    if (rows.some((r) => !r.name)) { toast('Nama setiap minuman / suplemen wajib diisi.'); return; }
+    const btn = $('[type=submit]', e.currentTarget);
+    btn.disabled = true; btn.textContent = 'Menyimpan...';
+    try {
+      if (online) {
+        await saveProductsRemote(rows);
+      } else {
+        saveProductsLocal(rows);
+      }
+      prodRows = (getDb().products || []).map((r) => ({ ...r }));
+      drawProducts(prodRows);
+      toast('Daftar minuman & suplemen disimpan.');
+    } catch (err) {
+      toast(`Gagal menyimpan produk: ${err.message}`, 5000);
+    } finally {
+      btn.disabled = false; btn.textContent = 'Simpan produk';
     }
   });
 

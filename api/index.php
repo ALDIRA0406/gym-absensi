@@ -503,6 +503,163 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     }
   }
 
+  if ($route === 'products_save' && $method === 'POST') {
+    require_owner($pdo);
+    $products = $body['products'] ?? null;
+    if (!is_array($products)) throw new HttpException(400, 'Daftar produk tidak valid.');
+    foreach ($products as $pr) {
+      if (empty(trim((string)($pr['name'] ?? '')))) {
+        throw new HttpException(400, 'Nama setiap item minuman/suplemen wajib diisi.');
+      }
+    }
+    $pdo->beginTransaction();
+    try {
+      $pdo->exec('DELETE FROM products');
+      $ins = $pdo->prepare('INSERT INTO products (id, name, price, cost, sort_order) VALUES (?, ?, ?, ?, ?)');
+      foreach (array_values($products) as $i => $pr) {
+        $pid = substr(trim((string)($pr['id'] ?? '')) ?: uuid_v4(), 0, 48);
+        $pname = substr(trim((string)$pr['name']), 0, 120);
+        $pprice = max(0, (int)($pr['price'] ?? 0));
+        $pcost = max(0, (int)($pr['cost'] ?? 0));
+        $ins->execute([$pid, $pname, $pprice, $pcost, $i + 1]);
+      }
+      add_audit($pdo, $user['name'], 'Ubah produk minuman', count($products) . ' item disimpan');
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'sale_create' && $method === 'POST') {
+    $rawItems = $body['items'] ?? null;
+    if (!is_array($rawItems) || !count($rawItems)) {
+      throw new HttpException(400, 'Pilih minimal 1 pesanan.');
+    }
+    $methodName = (string)($body['method'] ?? 'Tunai');
+    $allowedMethods = ['Tunai', 'QRIS', 'Transfer', 'Kartu', 'Gratis'];
+    $cleanMethod = in_array($methodName, $allowedMethods, true) ? $methodName : 'Tunai';
+    $note = substr(trim((string)($body['note'] ?? '')), 0, 255);
+    $soldAt = now_iso();
+    $saleId = uuid_v4();
+
+    $prodMap = [];
+    foreach ($pdo->query('SELECT * FROM products')->fetchAll() as $pr) {
+      $prodMap[$pr['id']] = $pr;
+    }
+    $dailyPlanPrice = null;
+    foreach ($pdo->query('SELECT id, days, price FROM plans ORDER BY sort_order ASC')->fetchAll() as $pl) {
+      if ($pl['id'] === 'p-harian' || (int)$pl['days'] === 1) {
+        if ($pl['price'] !== null) { $dailyPlanPrice = (int)$pl['price']; break; }
+      }
+    }
+
+    $preparedItems = [];
+    $totalAmount = 0;
+    $totalCost = 0;
+    $summaryParts = [];
+
+    foreach ($rawItems as $it) {
+      $qty = max(1, min(999, (int)($it['qty'] ?? 1)));
+      $cat = ($it['category'] ?? 'drink') === 'visit' ? 'visit' : 'drink';
+      $prodId = !empty($it['productId']) ? trim((string)$it['productId']) : null;
+
+      if ($cat === 'drink') {
+        if (!$prodId || !isset($prodMap[$prodId])) {
+          throw new HttpException(400, 'Produk tidak ditemukan. Muat ulang halaman lalu coba lagi.');
+        }
+        $pr = $prodMap[$prodId];
+        $itemName = (string)$pr['name'];
+        $unitPrice = max(0, (int)$pr['price']);
+        $unitCost = max(0, (int)$pr['cost']);
+      } else {
+        $prodId = null;
+        $itemName = substr(trim((string)($it['itemName'] ?? 'Fisit / Visit Harian')), 0, 120) ?: 'Fisit / Visit Harian';
+        $reqPrice = max(0, (int)($it['unitPrice'] ?? 0));
+        $unitPrice = ($user['role'] !== 'owner' && $dailyPlanPrice !== null) ? $dailyPlanPrice : $reqPrice;
+        $unitCost = 0;
+      }
+
+      $sub = $qty * $unitPrice;
+      $cSub = $qty * $unitCost;
+      $totalAmount += $sub;
+      $totalCost += $cSub;
+      $summaryParts[] = "{$itemName} x{$qty}";
+      $preparedItems[] = [
+        uuid_v4(), $saleId, $prodId, $itemName, $cat, $qty, $unitPrice, $unitCost, $sub, $cSub,
+      ];
+    }
+
+    $pdo->beginTransaction();
+    try {
+      $pdo->prepare('INSERT INTO sales (id, sold_at, method, total_amount, total_cost, note, staff_name, demo) VALUES (?, ?, ?, ?, ?, ?, ?, 0)')
+          ->execute([$saleId, $soldAt, $cleanMethod, $totalAmount, $totalCost, $note, substr($user['name'], 0, 120)]);
+      $insIt = $pdo->prepare('INSERT INTO sale_items (id, sale_id, product_id, item_name, category, qty, unit_price, unit_cost, subtotal, cost_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      foreach ($preparedItems as $row) $insIt->execute($row);
+      add_audit($pdo, $user['name'], 'Pesanan kasir', implode(', ', $summaryParts) . ' — Rp ' . number_format($totalAmount, 0, ',', '.') . " ($cleanMethod)");
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['saleId' => $saleId, 'data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'sale_delete' && $method === 'POST') {
+    require_owner($pdo);
+    $saleId = trim((string)($body['saleId'] ?? ''));
+    $pdo->beginTransaction();
+    try {
+      $st = $pdo->prepare('SELECT id, total_amount, method, staff_name FROM sales WHERE id = ? LIMIT 1');
+      $st->execute([$saleId]);
+      $row = $st->fetch();
+      if (!$row) throw new HttpException(404, 'Pesanan tidak ditemukan.');
+      $pdo->prepare('DELETE FROM sale_items WHERE sale_id = ?')->execute([$saleId]);
+      $pdo->prepare('DELETE FROM sales WHERE id = ?')->execute([$saleId]);
+      add_audit($pdo, $user['name'], 'Hapus pesanan kasir', 'Rp ' . number_format((int)$row['total_amount'], 0, ',', '.') . " ({$row['method']}) · kasir {$row['staff_name']}");
+      bump_rev($pdo);
+      $pdo->commit();
+      return ['data' => build_snapshot($pdo, $user)];
+    } catch (Throwable $e) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      throw $e;
+    }
+  }
+
+  if ($route === 'expense_save' && $method === 'POST') {
+    require_owner($pdo);
+    $title = substr(trim((string)($body['title'] ?? '')), 0, 160);
+    $amount = (int)($body['amount'] ?? -1);
+    $note = substr(trim((string)($body['note'] ?? '')), 0, 255);
+    $spentRaw = trim((string)($body['spentAt'] ?? ''));
+    $spentAt = $spentRaw !== '' ? (format_local_iso($spentRaw) ?: now_iso()) : now_iso();
+    if ($title === '' || $amount < 0) {
+      throw new HttpException(400, 'Keterangan modal dan nominal wajib valid.');
+    }
+    $exId = uuid_v4();
+    $pdo->prepare('INSERT INTO expenses (id, spent_at, title, amount, note, staff_name, demo) VALUES (?, ?, ?, ?, ?, ?, 0)')
+        ->execute([$exId, $spentAt, $title, $amount, $note, substr($user['name'], 0, 120)]);
+    add_audit($pdo, $user['name'], 'Catat modal', "$title — Rp " . number_format($amount, 0, ',', '.'));
+    bump_rev($pdo);
+    return ['expenseId' => $exId, 'data' => build_snapshot($pdo, $user)];
+  }
+
+  if ($route === 'expense_delete' && $method === 'POST') {
+    require_owner($pdo);
+    $expenseId = trim((string)($body['expenseId'] ?? ''));
+    $st = $pdo->prepare('SELECT id, title, amount FROM expenses WHERE id = ? LIMIT 1');
+    $st->execute([$expenseId]);
+    $row = $st->fetch();
+    if (!$row) throw new HttpException(404, 'Catatan modal tidak ditemukan.');
+    $pdo->prepare('DELETE FROM expenses WHERE id = ?')->execute([$expenseId]);
+    add_audit($pdo, $user['name'], 'Hapus catatan modal', "{$row['title']} — Rp " . number_format((int)$row['amount'], 0, ',', '.'));
+    bump_rev($pdo);
+    return ['data' => build_snapshot($pdo, $user)];
+  }
+
   if ($route === 'staff_create' && $method === 'POST') {
     require_owner($pdo);
     $name = substr(trim((string)($body['name'] ?? '')), 0, 120);
@@ -561,6 +718,9 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $pdo->beginTransaction();
     try {
       $pdo->exec('DELETE FROM payments WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
+      $pdo->exec('DELETE FROM sale_items WHERE sale_id IN (SELECT id FROM sales WHERE demo = 1)');
+      $pdo->exec('DELETE FROM sales WHERE demo = 1');
+      $pdo->exec('DELETE FROM expenses WHERE demo = 1');
       $pdo->exec('DELETE FROM sessions WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
       $pdo->exec('DELETE FROM denied WHERE demo = 1 OR member_id IN (SELECT id FROM members WHERE demo = 1)');
       $pdo->exec('DELETE FROM members WHERE demo = 1');
@@ -628,6 +788,9 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
     $pdo->beginTransaction();
     try {
       $pdo->exec('DELETE FROM payments');
+      $pdo->exec('DELETE FROM sale_items');
+      $pdo->exec('DELETE FROM sales');
+      $pdo->exec('DELETE FROM expenses');
       $pdo->exec('DELETE FROM sessions');
       $pdo->exec('DELETE FROM denied');
       $pdo->exec('DELETE FROM members');
@@ -636,6 +799,13 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
         $insP = $pdo->prepare('INSERT INTO plans (id, name, days, price, sort_order) VALUES (?, ?, ?, ?, ?)');
         foreach (array_values($snap['plans']) as $i => $p) {
           $insP->execute([(string)$p['id'], (string)$p['name'], max(1, (int)$p['days']), ($p['price'] ?? null) === null ? null : (int)$p['price'], $i + 1]);
+        }
+      }
+      if (is_array($snap['products'] ?? null)) {
+        $pdo->exec('DELETE FROM products');
+        $insPr = $pdo->prepare('INSERT INTO products (id, name, price, cost, sort_order) VALUES (?, ?, ?, ?, ?)');
+        foreach (array_values($snap['products']) as $i => $pr) {
+          $insPr->execute([(string)$pr['id'], (string)$pr['name'], max(0, (int)($pr['price'] ?? 0)), max(0, (int)($pr['cost'] ?? 0)), $i + 1]);
         }
       }
       if (is_array($snap['settings'] ?? null)) {
@@ -679,6 +849,19 @@ function handle_api_request(string $method, string $route, ?string $rawBody = nu
           max(0, (int)($p['amount'] ?? 0)), (string)($p['method'] ?? 'Tunai'), (string)($p['kind'] ?? 'manual'),
           (string)($p['note'] ?? ''), (string)($p['staff'] ?? ''), (string)($p['paidAt'] ?? now_iso()), !empty($p['demo']) ? 1 : 0,
         ]);
+      }
+      $insSl = $pdo->prepare('INSERT INTO sales (id, sold_at, method, total_amount, total_cost, note, staff_name, demo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+      $insSi = $pdo->prepare('INSERT INTO sale_items (id, sale_id, product_id, item_name, category, qty, unit_price, unit_cost, subtotal, cost_total) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      foreach (($snap['sales'] ?? []) as $sl) {
+        $sid = (string)$sl['id'];
+        $insSl->execute([$sid, (string)($sl['soldAt'] ?? now_iso()), (string)($sl['method'] ?? 'Tunai'), max(0, (int)($sl['totalAmount'] ?? 0)), max(0, (int)($sl['totalCost'] ?? 0)), (string)($sl['note'] ?? ''), (string)($sl['staff'] ?? ''), !empty($sl['demo']) ? 1 : 0]);
+        foreach (($sl['items'] ?? []) as $it) {
+          $insSi->execute([(string)($it['id'] ?? uuid_v4()), $sid, $it['productId'] ?? null, (string)$it['itemName'], ($it['category'] ?? 'drink') === 'visit' ? 'visit' : 'drink', max(1, (int)($it['qty'] ?? 1)), max(0, (int)($it['unitPrice'] ?? 0)), max(0, (int)($it['unitCost'] ?? 0)), max(0, (int)($it['subtotal'] ?? 0)), max(0, (int)($it['costTotal'] ?? 0))]);
+        }
+      }
+      $insEx = $pdo->prepare('INSERT INTO expenses (id, spent_at, title, amount, note, staff_name, demo) VALUES (?, ?, ?, ?, ?, ?, ?)');
+      foreach (($snap['expenses'] ?? []) as $ex) {
+        $insEx->execute([(string)$ex['id'], (string)($ex['spentAt'] ?? now_iso()), (string)$ex['title'], max(0, (int)($ex['amount'] ?? 0)), (string)($ex['note'] ?? ''), (string)($ex['staff'] ?? ''), !empty($ex['demo']) ? 1 : 0]);
       }
       add_audit($pdo, $user['name'], 'Pulihkan cadangan', count($snap['members']) . ' member, ' . count($snap['sessions']) . ' sesi');
       bump_rev($pdo);

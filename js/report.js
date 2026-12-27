@@ -45,6 +45,81 @@ export const inRange = (iso, from, to) => {
 export const sessionsIn = (from, to) => getDb().sessions.filter((s) => inRange(s.in, from, to));
 export const deniedIn = (from, to) => getDb().denied.filter((s) => inRange(s.at, from, to));
 export const paymentsIn = (from, to) => (getDb().payments || []).filter((p) => inRange(p.paidAt, from, to));
+export const salesIn = (from, to) => (getDb().sales || []).filter((s) => inRange(s.soldAt, from, to));
+export const expensesIn = (from, to) => (getDb().expenses || []).filter((e) => inRange(e.spentAt, from, to));
+
+/** Tentukan apakah pembayaran member termasuk kategori Fisit (paket harian/1 hari). */
+export function isDailyPlanPayment(payment, plans = getDb().plans) {
+  if (!payment) return false;
+  const plan = payment.planId ? plans.find((p) => p.id === payment.planId) : null;
+  if (plan) return Number(plan.days) === 1;
+  if (payment.planId === 'p-harian') return true;
+  return /^(1\s*hari|harian|visit|fisit)\b/i.test(String(payment.planName || '').trim());
+}
+
+/** Ringkas pendapatan (Fisit, Member/Perpanjang, Minuman), modal keluar, dan laba pada periode tertentu. */
+export function summarizePeriodFinance({ payments = [], sales = [], expenses = [], plans = getDb().plans } = {}) {
+  const byMethod = {};
+  const addM = (m, amt) => {
+    const k = m || 'Tunai';
+    byMethod[k] = (byMethod[k] ?? 0) + amt;
+  };
+
+  let visitCount = 0, visitAmount = 0;
+  let memberCount = 0, memberAmount = 0;
+  for (const p of payments) {
+    const amt = Number(p.amount) || 0;
+    addM(p.method, amt);
+    if (isDailyPlanPayment(p, plans)) {
+      visitCount += 1;
+      visitAmount += amt;
+    } else {
+      memberCount += 1;
+      memberAmount += amt;
+    }
+  }
+
+  let drinkQty = 0, drinkAmount = 0, drinkCost = 0;
+  const byProduct = new Map();
+  for (const sl of sales) {
+    const items = Array.isArray(sl.items) ? sl.items : [];
+    const saleAmt = Number(sl.totalAmount) || 0;
+    addM(sl.method, saleAmt);
+    for (const it of items) {
+      const qty = Math.max(0, Number(it.qty) || 0);
+      const sub = Number(it.subtotal) || 0;
+      const cost = Number(it.costTotal) || 0;
+      if (it.category === 'visit') {
+        visitCount += qty;
+        visitAmount += sub;
+      } else {
+        drinkQty += qty;
+        drinkAmount += sub;
+        drinkCost += cost;
+        const name = String(it.itemName || 'Item').trim() || 'Item';
+        const cur = byProduct.get(name) ?? { name, qty: 0, revenue: 0, cost: 0 };
+        cur.qty += qty;
+        cur.revenue += sub;
+        cur.cost += cost;
+        byProduct.set(name, cur);
+      }
+    }
+  }
+
+  const expenseAmount = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const totalRevenue = visitAmount + memberAmount + drinkAmount;
+  const totalCost = drinkCost + expenseAmount;
+  const netTotal = totalRevenue - totalCost;
+  const productRecap = [...byProduct.values()].sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name));
+
+  return {
+    visitCount, visitAmount,
+    memberCount, memberAmount,
+    drinkQty, drinkAmount, drinkCost,
+    expenseAmount, totalRevenue, totalCost, netTotal,
+    byMethod, productRecap,
+  };
+}
 
 export function summarizePayments(payments) {
   const byMethod = {};

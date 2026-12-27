@@ -1,12 +1,11 @@
 // Ekspor Excel (.xlsx) rapi: log detail + rekap harian, mingguan, bulanan, tahunan + rekap member + jam ramai.
 // Total kunjungan di rekap memakai rumus (COUNTIFS) dari sheet "Log Kunjungan" agar selalu cocok dengan data mentah.
 
-import { getDb } from './store.js';
-import { findPlan } from './store.js';
+import { getDb, findPlan, findMemberById } from './store.js';
 import {
   DAYS, MONTHS, startOfDay, addDays, dateKey, monthKey, weekKey, isoWeek, parseDateKey, fmtDate, pad, startOfWeek,
 } from './util.js';
-import { countableDuration, summarize, peakInside } from './report.js';
+import { countableDuration, summarize, peakInside, isDailyPlanPayment } from './report.js';
 import { OUT_LABEL } from './attendance.js';
 
 const LOG = "'Log Kunjungan'";
@@ -15,6 +14,17 @@ const DENIED = "'Penolakan'";
 const utcDate = (d) => new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
 const frac = (d) => (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400;
 const msFrac = (ms) => ms / 86400000;
+
+function colLetter(n) {
+  let s = '';
+  let num = n;
+  while (num > 0) {
+    num--;
+    s = String.fromCharCode(65 + (num % 26)) + s;
+    num = Math.floor(num / 26);
+  }
+  return s;
+}
 
 let exceljsPromise = null;
 export function loadExcelJS() {
@@ -33,9 +43,9 @@ const INK = 'FF2B2620';
 const ACCENT = 'FFB8431B';
 const ZEBRA = 'FFF4F1EC';
 
-function styleHeader(ws, colCount) {
-  const row = ws.getRow(1);
-  row.height = 24;
+function styleHeader(ws, colCount, headerRow = 1) {
+  const row = ws.getRow(headerRow);
+  row.height = 26;
   for (let c = 1; c <= colCount; c++) {
     const cell = row.getCell(c);
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, name: 'Calibri', size: 11 };
@@ -43,12 +53,12 @@ function styleHeader(ws, colCount) {
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = { bottom: { style: 'medium', color: { argb: ACCENT } } };
   }
-  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  ws.views = [{ state: 'frozen', ySplit: headerRow }];
 }
 
 function finishSheet(ws, colCount, rowCount, { zebra = true } = {}) {
-  styleHeader(ws, colCount);
-  const last = String.fromCharCode(64 + Math.min(colCount, 26));
+  styleHeader(ws, colCount, 1);
+  const last = colLetter(colCount);
   ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: colCount } };
   if (zebra && rowCount > 0) {
     ws.addConditionalFormatting({
@@ -484,12 +494,9 @@ export async function buildWorkbook(year, now = new Date()) {
   return wb;
 }
 
-export async function downloadExcel(year) {
-  const wb = await buildWorkbook(year);
+async function triggerWorkbookDownload(wb, name) {
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-  const slug = getDb().settings.gymName.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'Gym';
-  const name = `Absensi_${slug}_${year}.xlsx`;
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = name;
@@ -497,4 +504,462 @@ export async function downloadExcel(year) {
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   return name;
+}
+
+function gymSlug(db) {
+  return (db.settings?.gymName || 'Gym').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'Gym';
+}
+
+export async function downloadExcel(year) {
+  const wb = await buildWorkbook(year);
+  return triggerWorkbookDownload(wb, `Absensi_${gymSlug(getDb())}_${year}.xlsx`);
+}
+
+function setupTitledMonthlySheet(ws, title, subtitle, cols) {
+  ws.columns = cols.map((c) => ({ key: c.k, width: c.w, style: c.fmt ? { numFmt: c.fmt } : {} }));
+  const totalCols = cols.length;
+  const lastCol = colLetter(totalCols);
+
+  ws.mergeCells(`A1:${lastCol}1`);
+  const r1 = ws.getRow(1);
+  r1.height = 28;
+  const c1 = ws.getCell('A1');
+  c1.value = title;
+  c1.font = { bold: true, color: { argb: 'FFFFFFFF' }, name: 'Calibri', size: 13 };
+  c1.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: INK } };
+  c1.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  ws.mergeCells(`A2:${lastCol}2`);
+  const r2 = ws.getRow(2);
+  r2.height = 20;
+  const c2 = ws.getCell('A2');
+  c2.value = subtitle;
+  c2.font = { italic: true, color: { argb: 'FF554E46' }, name: 'Calibri', size: 10 };
+  c2.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: ZEBRA } };
+  c2.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  const hdr = ws.getRow(3);
+  cols.forEach((c, idx) => { hdr.getCell(idx + 1).value = c.h; });
+  styleHeader(ws, totalCols, 3);
+}
+
+function styleSummaryRow(row, colCount, { grand = false } = {}) {
+  row.height = grand ? 24 : 21;
+  for (let c = 1; c <= colCount; c++) {
+    const cell = row.getCell(c);
+    if (c <= 2) cell.numFmt = '@';
+    cell.font = {
+      bold: true,
+      name: 'Calibri',
+      size: grand ? 11 : 10,
+      color: { argb: grand ? 'FFFFFFFF' : 'FF1C1917' },
+    };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: grand ? INK : 'FFEDE4D8' } };
+    cell.border = grand
+      ? { top: { style: 'medium', color: { argb: ACCENT } }, bottom: { style: 'double', color: { argb: ACCENT } } }
+      : { top: { style: 'thin', color: { argb: 'FFC8BCB0' } }, bottom: { style: 'thin', color: { argb: 'FFC8BCB0' } } };
+  }
+}
+
+export async function buildMonthlyCashWorkbook(year, monthIndex, now = new Date()) {
+  const ExcelJS = await loadExcelJS();
+  const db = getDb();
+  const y = Number(year) || now.getFullYear();
+  const m = Math.max(0, Math.min(11, Number(monthIndex) || 0));
+  const monthLabel = `${MONTHS[m]} ${y}`;
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+  const inMonth = (iso) => {
+    const d = new Date(iso);
+    return !isNaN(d.getTime()) && d.getFullYear() === y && d.getMonth() === m;
+  };
+  const mem = (id) => findMemberById(id) || db.members.find((x) => x.id === id);
+
+  const monthPayments = (db.payments || [])
+    .filter((p) => inMonth(p.paidAt))
+    .sort((a, b) => new Date(a.paidAt) - new Date(b.paidAt));
+  const monthSales = (db.sales || [])
+    .filter((s) => inMonth(s.soldAt))
+    .sort((a, b) => new Date(a.soldAt) - new Date(b.soldAt));
+  const monthExpenses = (db.expenses || [])
+    .filter((e) => inMonth(e.spentAt))
+    .sort((a, b) => new Date(a.spentAt) - new Date(b.spentAt));
+
+  // Gabungkan urutan produk terdaftar di Pengaturan + item minuman yang pernah terjual di bulan ini.
+  const productSet = new Set();
+  const productNames = [];
+  for (const pr of db.products || []) {
+    const nm = String(pr.name || '').trim();
+    if (nm && !productSet.has(nm)) { productSet.add(nm); productNames.push(nm); }
+  }
+  const orderRows = [];
+  for (const sl of monthSales) {
+    const t = new Date(sl.soldAt);
+    const dk = dateKey(t);
+    const orderRef = `ORD-${String(sl.id || '').slice(-6).toUpperCase()}`;
+    for (const it of sl.items || []) {
+      const cat = it.category === 'visit' ? 'Fisit' : 'Minuman';
+      const itemName = String(it.itemName || (cat === 'Fisit' ? 'Fisit / Visit Harian' : 'Item')).trim() || 'Item';
+      if (cat === 'Minuman' && !productSet.has(itemName)) {
+        productSet.add(itemName);
+        productNames.push(itemName);
+      }
+      const qty = Math.max(0, Number(it.qty) || 0);
+      const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+      const unitCost = cat === 'Fisit' ? 0 : Math.max(0, Number(it.unitCost) || 0);
+      orderRows.push({
+        t, dk, orderRef, itemName, cat, qty, unitPrice, unitCost,
+        subtotal: qty * unitPrice,
+        costTotal: qty * unitCost,
+        method: sl.method || 'Tunai',
+        staff: sl.staff || '',
+        note: sl.note || '',
+      });
+    }
+  }
+
+  // Hitung agregasi JS harian per tanggal YYYY-MM-DD agar nilai result formula 100% cocok.
+  const dailyMap = new Map();
+  const getDayAcc = (k) => {
+    let acc = dailyMap.get(k);
+    if (!acc) {
+      acc = {
+        fisitQty: 0, fisitAmt: 0, memCount: 0, memAmt: 0,
+        drinkQty: 0, drinkAmt: 0, hppAmt: 0, expAmt: 0,
+        byProduct: new Map(),
+      };
+      dailyMap.set(k, acc);
+    }
+    return acc;
+  };
+  for (const p of monthPayments) {
+    const dk = dateKey(new Date(p.paidAt));
+    const acc = getDayAcc(dk);
+    const amt = Number(p.amount) || 0;
+    if (isDailyPlanPayment(p, db.plans)) {
+      acc.fisitQty += 1;
+      acc.fisitAmt += amt;
+    } else {
+      acc.memCount += 1;
+      acc.memAmt += amt;
+    }
+  }
+  for (const ord of orderRows) {
+    const acc = getDayAcc(ord.dk);
+    if (ord.cat === 'Fisit') {
+      acc.fisitQty += ord.qty;
+      acc.fisitAmt += ord.subtotal;
+    } else {
+      acc.drinkQty += ord.qty;
+      acc.drinkAmt += ord.subtotal;
+      acc.hppAmt += ord.costTotal;
+      acc.byProduct.set(ord.itemName, (acc.byProduct.get(ord.itemName) ?? 0) + ord.qty);
+    }
+  }
+  for (const ex of monthExpenses) {
+    const dk = dateKey(new Date(ex.spentAt));
+    getDayAcc(dk).expAmt += Number(ex.amount) || 0;
+  }
+
+  const ordEnd = Math.max(2, orderRows.length + 1);
+  const expEnd = Math.max(2, monthExpenses.length + 1);
+  const payEnd = Math.max(2, monthPayments.length + 1);
+
+  const SH_ORD = "'Log Order Kasir'";
+  const SH_EXP = "'Modal & Pengeluaran'";
+  const SH_PAY = "'Pembayaran Member'";
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = db.settings.gymName || 'Vano Gym';
+  wb.created = now;
+
+  // ---------- 1. Kas Harian (Senin - Minggu) ----------
+  const kh = wb.addWorksheet('Kas Harian');
+  const khCols = [
+    { h: 'Tanggal', k: 'a', w: 14, fmt: FMT.date },
+    { h: 'Hari', k: 'b', w: 13 },
+    { h: 'Jml Fisit', k: 'c', w: 11, fmt: FMT.int },
+    { h: 'Omzet Fisit (Rp)', k: 'd', w: 17, fmt: FMT.rp },
+    { h: 'Jml Member', k: 'e', w: 12, fmt: FMT.int },
+    { h: 'Omzet Member / Perpanjang (Rp)', k: 'f', w: 23, fmt: FMT.rp },
+    { h: 'Qty Minuman', k: 'g', w: 13, fmt: FMT.int },
+    { h: 'Omzet Minuman (Rp)', k: 'h', w: 19, fmt: FMT.rp },
+    { h: 'Total Pendapatan (Rp)', k: 'i', w: 21, fmt: FMT.rp },
+    { h: 'Modal HPP Minuman (Rp)', k: 'j', w: 21, fmt: FMT.rp },
+    { h: 'Modal Belanja / Ops (Rp)', k: 'k', w: 22, fmt: FMT.rp },
+    { h: 'Total Modal (Rp)', k: 'l', w: 18, fmt: FMT.rp },
+    { h: 'Hasil Bersih / Laba (Rp)', k: 'm', w: 22, fmt: FMT.rp },
+  ];
+  setupTitledMonthlySheet(
+    kh,
+    `REKAP KAS HARIAN BULANAN — ${String(db.settings.gymName || 'GYM').toUpperCase()} (${monthLabel.toUpperCase()})`,
+    'Urutan tanggal 1 s.d. akhir bulan dengan pemisah Subtotal Mingguan (Senin–Minggu). Semua kolom memakai rumus otomatis.',
+    khCols
+  );
+
+  const zeroMetrics = () => ({
+    c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 0, k: 0, l: 0, m: 0,
+  });
+  let r = 4;
+  let wNum = 1;
+  let wStartRow = 4;
+  let wStartDay = 1;
+  let wAcc = zeroMetrics();
+  const monthAcc = zeroMetrics();
+  const khSubRows = [];
+  const metricKeys = ['c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
+  const shortMon = MONTHS[m].slice(0, 3);
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dt = new Date(y, m, day);
+    const dk = dateKey(dt);
+    const acc = getDayAcc(dk);
+    const rev = acc.fisitAmt + acc.memAmt + acc.drinkAmt;
+    const totModal = acc.hppAmt + acc.expAmt;
+    const net = rev - totModal;
+
+    const vals = {
+      c: acc.fisitQty, d: acc.fisitAmt, e: acc.memCount, f: acc.memAmt,
+      g: acc.drinkQty, h: acc.drinkAmt, i: rev, j: acc.hppAmt, k: acc.expAmt, l: totModal, m: net,
+    };
+    metricKeys.forEach((k) => { wAcc[k] += vals[k]; monthAcc[k] += vals[k]; });
+
+    const dayRow = kh.addRow({
+      a: utcDate(dt),
+      b: DAYS[dt.getDay()],
+      c: { formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${r},${SH_ORD}!$E$2:$E$${ordEnd},"Fisit")+COUNTIFS(${SH_PAY}!$A$2:$A$${payEnd},A${r},${SH_PAY}!$E$2:$E$${payEnd},"Fisit")`, result: vals.c },
+      d: { formula: `SUMIFS(${SH_ORD}!$H$2:$H$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${r},${SH_ORD}!$E$2:$E$${ordEnd},"Fisit")+SUMIFS(${SH_PAY}!$H$2:$H$${payEnd},${SH_PAY}!$A$2:$A$${payEnd},A${r},${SH_PAY}!$E$2:$E$${payEnd},"Fisit")`, result: vals.d },
+      e: { formula: `COUNTIFS(${SH_PAY}!$A$2:$A$${payEnd},A${r},${SH_PAY}!$E$2:$E$${payEnd},"Member")`, result: vals.e },
+      f: { formula: `SUMIFS(${SH_PAY}!$H$2:$H$${payEnd},${SH_PAY}!$A$2:$A$${payEnd},A${r},${SH_PAY}!$E$2:$E$${payEnd},"Member")`, result: vals.f },
+      g: { formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${r},${SH_ORD}!$E$2:$E$${ordEnd},"Minuman")`, result: vals.g },
+      h: { formula: `SUMIFS(${SH_ORD}!$H$2:$H$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${r},${SH_ORD}!$E$2:$E$${ordEnd},"Minuman")`, result: vals.h },
+      i: { formula: `D${r}+F${r}+H${r}`, result: vals.i },
+      j: { formula: `SUMIFS(${SH_ORD}!$J$2:$J$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${r},${SH_ORD}!$E$2:$E$${ordEnd},"Minuman")`, result: vals.j },
+      k: { formula: `SUMIFS(${SH_EXP}!$E$2:$E$${expEnd},${SH_EXP}!$A$2:$A$${expEnd},A${r})`, result: vals.k },
+      l: { formula: `J${r}+K${r}`, result: vals.l },
+      m: { formula: `I${r}-L${r}`, result: vals.m },
+    });
+    if (dt.getDay() === 0 || dt.getDay() === 6) {
+      dayRow.getCell(2).font = { bold: dt.getDay() === 0, color: { argb: 'FF8C3B19' } };
+    }
+    r++;
+
+    if (dt.getDay() === 0 || day === daysInMonth) {
+      const wEndRow = r - 1;
+      const subData = {
+        a: `Minggu ${wNum} (${pad(wStartDay)}–${pad(day)} ${shortMon})`,
+        b: 'Subtotal Minggu',
+      };
+      metricKeys.forEach((k, idx) => {
+        const col = colLetter(3 + idx);
+        subData[k] = { formula: `SUM(${col}${wStartRow}:${col}${wEndRow})`, result: wAcc[k] };
+      });
+      const subRow = kh.addRow(subData);
+      styleSummaryRow(subRow, 13, { grand: false });
+      khSubRows.push(r);
+      r++;
+      wNum++;
+      wStartRow = r;
+      wStartDay = day + 1;
+      wAcc = zeroMetrics();
+    }
+  }
+
+  const grandData = { a: `TOTAL ${monthLabel.toUpperCase()}`, b: `${daysInMonth} Hari` };
+  metricKeys.forEach((k, idx) => {
+    const col = colLetter(3 + idx);
+    grandData[k] = { formula: khSubRows.map((sr) => `${col}${sr}`).join('+'), result: monthAcc[k] };
+  });
+  const grandRow = kh.addRow(grandData);
+  styleSummaryRow(grandRow, 13, { grand: true });
+
+  // ---------- 2. Qty Minuman per Hari ----------
+  const qws = wb.addWorksheet('Qty Minuman per Hari');
+  const qtyCols = [
+    { h: 'Tanggal', k: 'a', w: 14, fmt: FMT.date },
+    { h: 'Hari', k: 'b', w: 13 },
+  ];
+  productNames.forEach((nm, idx) => {
+    qtyCols.push({ h: nm, k: `p${idx}`, w: Math.max(14, Math.min(26, nm.length + 3)), fmt: FMT.int });
+  });
+  qtyCols.push({ h: 'Total Qty Minuman', k: 'tot', w: 18, fmt: FMT.int });
+  setupTitledMonthlySheet(
+    qws,
+    `QUANTITY (QTY) TERJUAL PER PRODUK — ${monthLabel.toUpperCase()}`,
+    'Jumlah item terjual per hari diambil otomatis menggunakan SUMIFS dari sheet Log Order Kasir.',
+    qtyCols
+  );
+
+  let qr = 4;
+  let qwNum = 1;
+  let qwStartRow = 4;
+  let qwStartDay = 1;
+  let qwProdAcc = new Array(productNames.length + 1).fill(0);
+  const qMonthAcc = new Array(productNames.length + 1).fill(0);
+  const qSubRows = [];
+  const qtyTotalColIdx = 3 + productNames.length;
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dt = new Date(y, m, day);
+    const dk = dateKey(dt);
+    const acc = getDayAcc(dk);
+    const rowObj = { a: utcDate(dt), b: DAYS[dt.getDay()] };
+
+    productNames.forEach((nm, idx) => {
+      const col = colLetter(3 + idx);
+      const val = acc.byProduct.get(nm) ?? 0;
+      rowObj[`p${idx}`] = {
+        formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${qr},${SH_ORD}!$D$2:$D$${ordEnd},${col}$3)`,
+        result: val,
+      };
+      qwProdAcc[idx] += val;
+      qMonthAcc[idx] += val;
+    });
+
+    if (productNames.length > 0) {
+      rowObj.tot = { formula: `SUM(C${qr}:${colLetter(2 + productNames.length)}${qr})`, result: acc.drinkQty };
+    } else {
+      rowObj.tot = { formula: `SUMIFS(${SH_ORD}!$F$2:$F$${ordEnd},${SH_ORD}!$A$2:$A$${ordEnd},A${qr},${SH_ORD}!$E$2:$E$${ordEnd},"Minuman")`, result: acc.drinkQty };
+    }
+    qwProdAcc[productNames.length] += acc.drinkQty;
+    qMonthAcc[productNames.length] += acc.drinkQty;
+    qws.addRow(rowObj);
+    qr++;
+
+    if (dt.getDay() === 0 || day === daysInMonth) {
+      const qwEndRow = qr - 1;
+      const subObj = {
+        a: `Minggu ${qwNum} (${pad(qwStartDay)}–${pad(day)} ${shortMon})`,
+        b: 'Subtotal Minggu',
+      };
+      productNames.forEach((_nm, idx) => {
+        const col = colLetter(3 + idx);
+        subObj[`p${idx}`] = { formula: `SUM(${col}${qwStartRow}:${col}${qwEndRow})`, result: qwProdAcc[idx] };
+      });
+      const tCol = colLetter(qtyTotalColIdx);
+      subObj.tot = { formula: `SUM(${tCol}${qwStartRow}:${tCol}${qwEndRow})`, result: qwProdAcc[productNames.length] };
+      const qSubRow = qws.addRow(subObj);
+      styleSummaryRow(qSubRow, qtyTotalColIdx, { grand: false });
+      qSubRows.push(qr);
+      qr++;
+      qwNum++;
+      qwStartRow = qr;
+      qwStartDay = day + 1;
+      qwProdAcc = new Array(productNames.length + 1).fill(0);
+    }
+  }
+
+  const qGrandObj = { a: `TOTAL ${monthLabel.toUpperCase()}`, b: `${daysInMonth} Hari` };
+  productNames.forEach((_nm, idx) => {
+    const col = colLetter(3 + idx);
+    qGrandObj[`p${idx}`] = { formula: qSubRows.map((sr) => `${col}${sr}`).join('+'), result: qMonthAcc[idx] };
+  });
+  const qtCol = colLetter(qtyTotalColIdx);
+  qGrandObj.tot = { formula: qSubRows.map((sr) => `${qtCol}${sr}`).join('+'), result: qMonthAcc[productNames.length] };
+  const qGrandRow = qws.addRow(qGrandObj);
+  styleSummaryRow(qGrandRow, qtyTotalColIdx, { grand: true });
+
+  // ---------- 3. Log Order Kasir ----------
+  const ordWs = wb.addWorksheet('Log Order Kasir');
+  defineCols(ordWs, [
+    { h: 'Tanggal', k: 'a', w: 12, fmt: FMT.date },
+    { h: 'Jam', k: 'b', w: 11, fmt: FMT.time },
+    { h: 'No. Order', k: 'c', w: 13 },
+    { h: 'Nama Item', k: 'd', w: 24 },
+    { h: 'Kategori', k: 'e', w: 12 },
+    { h: 'Qty', k: 'f', w: 9, fmt: FMT.int },
+    { h: 'Harga Jual (Rp)', k: 'g', w: 16, fmt: FMT.rp },
+    { h: 'Subtotal Jual (Rp)', k: 'h', w: 18, fmt: FMT.rp },
+    { h: 'Modal / pcs (Rp)', k: 'i', w: 16, fmt: FMT.rp },
+    { h: 'Total Modal HPP (Rp)', k: 'j', w: 19, fmt: FMT.rp },
+    { h: 'Laba Kotor (Rp)', k: 'k', w: 16, fmt: FMT.rp },
+    { h: 'Metode', k: 'l', w: 11 },
+    { h: 'Kasir', k: 'm', w: 15 },
+    { h: 'Catatan', k: 'n', w: 26 },
+  ]);
+  let or = 2;
+  for (const row of orderRows) {
+    ordWs.addRow({
+      a: utcDate(row.t),
+      b: frac(row.t),
+      c: row.orderRef,
+      d: row.itemName,
+      e: row.cat,
+      f: row.qty,
+      g: row.unitPrice,
+      h: { formula: `F${or}*G${or}`, result: row.subtotal },
+      i: row.unitCost,
+      j: { formula: `F${or}*I${or}`, result: row.costTotal },
+      k: { formula: `H${or}-J${or}`, result: row.subtotal - row.costTotal },
+      l: row.method,
+      m: row.staff,
+      n: row.note,
+    });
+    or++;
+  }
+  finishSheet(ordWs, 14, orderRows.length);
+
+  // ---------- 4. Modal & Pengeluaran ----------
+  const expWs = wb.addWorksheet('Modal & Pengeluaran');
+  defineCols(expWs, [
+    { h: 'Tanggal', k: 'a', w: 12, fmt: FMT.date },
+    { h: 'Jam', k: 'b', w: 11, fmt: FMT.time },
+    { h: 'Keterangan', k: 'c', w: 30 },
+    { h: 'Catatan', k: 'd', w: 28 },
+    { h: 'Nominal Modal (Rp)', k: 'e', w: 19, fmt: FMT.rp },
+    { h: 'Petugas', k: 'f', w: 15 },
+  ]);
+  for (const ex of monthExpenses) {
+    const t = new Date(ex.spentAt);
+    expWs.addRow({
+      a: utcDate(t),
+      b: frac(t),
+      c: ex.title,
+      d: ex.note || '',
+      e: Number(ex.amount) || 0,
+      f: ex.staff || '',
+    });
+  }
+  finishSheet(expWs, 6, monthExpenses.length);
+
+  // ---------- 5. Pembayaran Member ----------
+  const PAY_KIND = { new: 'Daftar baru', extend: 'Perpanjang', manual: 'Manual' };
+  const pmWs = wb.addWorksheet('Pembayaran Member');
+  defineCols(pmWs, [
+    { h: 'Tanggal', k: 'a', w: 12, fmt: FMT.date },
+    { h: 'Kode Member', k: 'b', w: 13 },
+    { h: 'Nama Member', k: 'c', w: 24 },
+    { h: 'Paket', k: 'd', w: 16 },
+    { h: 'Kategori', k: 'e', w: 12 },
+    { h: 'Jenis', k: 'f', w: 14 },
+    { h: 'Metode', k: 'g', w: 11 },
+    { h: 'Nominal (Rp)', k: 'h', w: 16, fmt: FMT.rp },
+    { h: 'Kasir', k: 'i', w: 15 },
+  ]);
+  for (const p of monthPayments) {
+    const t = new Date(p.paidAt);
+    const mInfo = mem(p.memberId);
+    const cat = isDailyPlanPayment(p, db.plans) ? 'Fisit' : 'Member';
+    pmWs.addRow({
+      a: utcDate(t),
+      b: mInfo?.code ?? '—',
+      c: mInfo?.name ?? '(member dihapus)',
+      d: p.planName || findPlan(p.planId)?.name || '—',
+      e: cat,
+      f: PAY_KIND[p.kind] ?? p.kind,
+      g: p.method || 'Tunai',
+      h: Number(p.amount) || 0,
+      i: p.staff ?? '',
+    });
+  }
+  finishSheet(pmWs, 9, monthPayments.length);
+
+  return wb;
+}
+
+export async function downloadMonthlyCashExcel(year, monthIndex) {
+  const y = Number(year) || new Date().getFullYear();
+  const m = Math.max(0, Math.min(11, Number(monthIndex) || 0));
+  const wb = await buildMonthlyCashWorkbook(y, m);
+  const monName = MONTHS[m];
+  return triggerWorkbookDownload(wb, `Kas_Harian_${gymSlug(getDb())}_${monName}_${y}.xlsx`);
 }

@@ -302,9 +302,46 @@ body.kiosk-mode .kiosk-bar { display: flex; }
 .wa-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 #wa-fallback-wrap { display: flex; justify-content: flex-end; }
 
+/* ---------- Kasir & Minuman ---------- */
+.cashier-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.cashier-grid > * { min-width: 0; }
+.prod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 10px; }
+.prod-btn {
+  display: grid; gap: 4px; text-align: left; align-content: space-between; min-height: 76px;
+  padding: 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); color: var(--ink);
+  cursor: pointer; position: relative; transition: border-color .12s, background .12s;
+}
+.prod-btn:hover { border-color: var(--accent); background: var(--surface); }
+.prod-btn.in-cart { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.prod-btn b, .prod-btn strong { display: block; font-size: .98rem; line-height: 1.25; padding-right: 36px; overflow-wrap: anywhere; }
+.prod-btn span { font-size: .88rem; color: var(--muted); font-weight: 600; }
+.prod-btn .prod-badge {
+  position: absolute; top: 8px; right: 8px; background: var(--accent); color: #fff;
+  border-radius: 999px; padding: 1px 8px; font-size: .78rem; font-weight: 700;
+}
+.prod-btn--visit { background: var(--ok-bg); border-color: var(--ok); }
+.cart-list { display: grid; gap: 8px; }
+.cart-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; align-items: center;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2);
+}
+.cart-row-info { min-width: 0; }
+.cart-row-info b { display: block; overflow-wrap: anywhere; font-size: .95rem; }
+.cart-row-info small { display: block; color: var(--muted); font-size: .82rem; margin-top: 2px; }
+.cart-qty { display: inline-flex; align-items: center; gap: 4px; }
+.cart-qty .btn { min-width: 34px; min-height: 34px; padding: 0 8px; }
+.cart-qty input { width: 54px; min-height: 34px; padding: 5px 4px; text-align: center; font-weight: 700; }
+.cart-sub { text-align: right; font-weight: 700; font-size: .95rem; white-space: nowrap; }
+.cart-del { justify-self: end; min-width: 34px; min-height: 34px; }
+.cashier-total {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 14px; border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line);
+}
+.cashier-total strong { font-size: 1.3rem; }
+
 /* ---------- Mobile ---------- */
 @media (max-width: 900px) {
-  .layout-member, .layout-2col { grid-template-columns: 1fr; }
+  .layout-member, .layout-2col, .cashier-grid { grid-template-columns: 1fr; }
   .plan-row { grid-template-columns: 1fr 1fr; }
   .plan-row label:first-child { grid-column: 1 / -1; }
   .shell { grid-template-columns: 1fr; }

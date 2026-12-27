@@ -6,11 +6,14 @@ import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 // Muat bundel ExcelJS versi browser (yang sama dipakai di web) di realm yang sama dengan kode aplikasi.
 globalThis.window = globalThis;
 (0, eval)(readFileSync(new URL('../vendor/exceljs.min.js', import.meta.url), 'utf8'));
-const { load, getDb, newMember, resetAll, recordPaymentLocal, deletePaymentLocal, rotateMemberQrLocal, deleteMemberLocal } = await import('../js/store.js');
+const {
+  load, getDb, newMember, resetAll, recordPaymentLocal, deletePaymentLocal, rotateMemberQrLocal, deleteMemberLocal,
+  saveProductsLocal, createSaleLocal, deleteSaleLocal, recordExpenseLocal, deleteExpenseLocal,
+} = await import('../js/store.js');
 const att = await import('../js/attendance.js');
 const rep = await import('../js/report.js');
 const { seedDemo } = await import('../js/demo.js');
-const { buildWorkbook } = await import('../js/excel.js');
+const { buildWorkbook, buildMonthlyCashWorkbook } = await import('../js/excel.js');
 const U = await import('../js/util.js');
 const UI = await import('../js/ui.js');
 
@@ -399,5 +402,140 @@ await tAsync('kartu member CR80/potret dapat dirender menjadi PNG siap kirim ke 
 });
 mkdirSync(new URL('../tests/out/', import.meta.url), { recursive: true });
 writeFileSync(new URL('../tests/out/contoh-demo.xlsx', import.meta.url), Buffer.from(buf));
+
+console.log('\nKasir minuman, modal & Excel kas harian bulanan');
+load(); resetAll();
+const kDb = getDb();
+kDb.settings.gymName = 'Vano Gym';
+saveProductsLocal([
+  { id: 'pr-air', name: 'Air Mineral 600ml', price: 5000, cost: 2500 },
+  { id: 'pr-whey', name: 'Whey Protein Sachet', price: 25000, cost: 16000 },
+]);
+const mMem = newMember({ name: 'Rino Member', planId: 'p-bulanan', start: '2026-12-07', end: '2027-01-06' });
+recordPaymentLocal({
+  memberId: mMem.id, planId: 'p-bulanan', planName: 'Bulanan', kind: 'extend',
+  method: 'QRIS', amount: 235000, paidAt: '2026-12-07T10:00:00+07:00',
+});
+const mVisit = newMember({ name: 'Tamu Visit', planId: 'p-harian', start: '2026-12-07', end: '2026-12-08' });
+recordPaymentLocal({
+  memberId: mVisit.id, planId: 'p-harian', planName: '1 hari', kind: 'new',
+  method: 'Tunai', amount: 40000, paidAt: '2026-12-07T14:00:00+07:00',
+});
+const s1 = createSaleLocal({
+  items: [
+    { category: 'drink', productId: 'pr-air', qty: 12 },
+    { category: 'drink', productId: 'pr-whey', qty: 3 },
+    { category: 'visit', itemName: 'Fisit / Visit Harian', qty: 2, unitPrice: 40000 },
+  ],
+  method: 'Tunai',
+  note: 'Order ramai siang',
+  soldAt: '2026-12-07T15:15:00+07:00',
+});
+const sDel = createSaleLocal({
+  items: [{ category: 'drink', productId: 'pr-air', qty: 1 }],
+  method: 'Tunai',
+  soldAt: '2026-12-10T09:00:00+07:00',
+});
+deleteSaleLocal(sDel.id);
+
+const e1 = recordExpenseLocal({
+  title: 'Kulak Air Mineral + Es',
+  amount: 55000,
+  note: 'Toko Jaya',
+  spentAt: '2026-12-07T08:30:00+07:00',
+});
+const eDel = recordExpenseLocal({ title: 'Salah catat', amount: 99000, spentAt: '2026-12-09T09:00:00+07:00' });
+deleteExpenseLocal(eDel.id);
+
+t('stok bebas melayani qty banyak & menghitung pendapatan/HPP kasir dengan tepat', () => {
+  assert.equal(getDb().products.length, 2);
+  assert.equal(s1.totalAmount, 12 * 5000 + 3 * 25000 + 2 * 40000); // 60k + 75k + 80k = 215k
+  assert.equal(s1.totalCost, 12 * 2500 + 3 * 16000); // 30k + 48k = 78k
+  assert.equal(getDb().sales.length, 1);
+  assert.equal(getDb().expenses.length, 1);
+  assert.equal(e1.amount, 55000);
+});
+
+t('summarizePeriodFinance memisahkan Fisit, Member, Minuman, Modal, dan Hasil Bersih', () => {
+  const from = new Date(2026, 11, 1, 0, 0, 0);
+  const to = new Date(2027, 0, 1, 0, 0, 0);
+  const fin = rep.summarizePeriodFinance({
+    payments: rep.paymentsIn(from, to),
+    sales: rep.salesIn(from, to),
+    expenses: rep.expensesIn(from, to),
+    plans: getDb().plans,
+  });
+  assert.equal(fin.visitCount, 3); // 1 dari p-harian + 2 dari kasir visit
+  assert.equal(fin.visitAmount, 120000);
+  assert.equal(fin.memberCount, 1);
+  assert.equal(fin.memberAmount, 235000);
+  assert.equal(fin.drinkQty, 15);
+  assert.equal(fin.drinkAmount, 135000);
+  assert.equal(fin.drinkCost, 78000);
+  assert.equal(fin.expenseAmount, 55000);
+  assert.equal(fin.totalRevenue, 490000);
+  assert.equal(fin.totalCost, 133000);
+  assert.equal(fin.netTotal, 357000);
+  assert.equal(fin.productRecap[0].name, 'Air Mineral 600ml');
+  assert.equal(fin.productRecap[0].qty, 12);
+});
+
+await tAsync('buildMonthlyCashWorkbook (Desember 2026) menghasilkan 5 sheet, subtotal Senin-Minggu, & rumus SUMIFS/SUM valid', async () => {
+  const mWb = await buildMonthlyCashWorkbook(2026, 11, new Date(2026, 11, 28, 10, 0));
+  const mBuf = await mWb.xlsx.writeBuffer();
+  writeFileSync(new URL('../tests/out/contoh-kas-harian-bulanan.xlsx', import.meta.url), Buffer.from(mBuf));
+
+  const mWb2 = new ExcelJS.Workbook();
+  await mWb2.xlsx.load(mBuf);
+  assert.deepEqual(
+    mWb2.worksheets.map((w) => w.name),
+    ['Kas Harian', 'Qty Minuman per Hari', 'Log Order Kasir', 'Modal & Pengeluaran', 'Pembayaran Member']
+  );
+
+  const kh = mWb2.getWorksheet('Kas Harian');
+  // 3 banner/header rows + 31 days + 5 weekly subtotals + 1 grand total = 40 rows
+  assert.equal(kh.rowCount, 40);
+  // 7 Desember 2026 adalah hari Senin (row 11 karena tgl 1-6 = 6 hari di Minggu 1 -> row 4..9, subtotal Minggu 1 di row 10, tgl 7 di row 11)
+  const rowDec7 = kh.getRow(11);
+  assert.equal(rowDec7.getCell('B').value, 'Senin');
+  assert.equal(rowDec7.getCell('C').result, 3);
+  assert.equal(rowDec7.getCell('D').result, 120000);
+  assert.equal(rowDec7.getCell('E').result, 1);
+  assert.equal(rowDec7.getCell('F').result, 235000);
+  assert.equal(rowDec7.getCell('G').result, 15);
+  assert.equal(rowDec7.getCell('H').result, 135000);
+  assert.equal(rowDec7.getCell('I').formula, 'D11+F11+H11');
+  assert.equal(rowDec7.getCell('I').result, 490000);
+  assert.equal(rowDec7.getCell('J').result, 78000);
+  assert.equal(rowDec7.getCell('K').result, 55000);
+  assert.equal(rowDec7.getCell('L').result, 133000);
+  assert.equal(rowDec7.getCell('M').result, 357000);
+
+  const sub1 = kh.getRow(10);
+  assert.match(String(sub1.getCell('A').value), /^Minggu 1 \(01–06 Des\)$/);
+  assert.equal(sub1.getCell('I').formula, 'SUM(I4:I9)');
+  const sub2 = kh.getRow(18);
+  assert.match(String(sub2.getCell('A').value), /^Minggu 2 \(07–13 Des\)$/);
+  assert.equal(sub2.getCell('I').result, 490000);
+
+  const grand = kh.getRow(40);
+  assert.equal(grand.getCell('A').value, 'TOTAL DESEMBER 2026');
+  assert.equal(grand.getCell('I').formula, 'I10+I18+I26+I34+I39');
+  assert.equal(grand.getCell('I').result, 490000);
+  assert.equal(grand.getCell('L').result, 133000);
+  assert.equal(grand.getCell('M').result, 357000);
+
+  const qws = mWb2.getWorksheet('Qty Minuman per Hari');
+  assert.equal(qws.rowCount, 40);
+  assert.equal(qws.getRow(3).getCell('C').value, 'Air Mineral 600ml');
+  assert.equal(qws.getRow(3).getCell('D').value, 'Whey Protein Sachet');
+  assert.equal(qws.getRow(11).getCell('C').result, 12);
+  assert.equal(qws.getRow(11).getCell('D').result, 3);
+  assert.equal(qws.getRow(11).getCell('E').formula, 'SUM(C11:D11)');
+  assert.equal(qws.getRow(11).getCell('E').result, 15);
+  assert.equal(qws.getRow(40).getCell('C').result, 12);
+  assert.equal(qws.getRow(40).getCell('D').result, 3);
+  assert.equal(qws.getRow(40).getCell('E').result, 15);
+});
 
 console.log(`\n${passed} uji lulus${process.exitCode ? ', ADA YANG GAGAL' : ''}`);

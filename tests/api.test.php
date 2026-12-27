@@ -261,6 +261,74 @@ $stillExists = array_filter($delMem['data']['members'], fn($x) => $x['id'] === $
 $budiPays = array_filter($delMem['data']['payments'], fn($p) => $p['memberId'] === $budi['id']);
 ok('owner hapus member menghapus member dan pembayarannya', count($stillExists) === 0 && count($budiPays) === 0);
 
+// 7. Kasir minuman/suplemen, hak akses Owner vs Staf, & catatan modal
+$prodSave = call_api('POST', 'products_save', [
+  'products' => [
+    ['id' => 'pr-air', 'name' => 'Air Mineral 600ml', 'price' => 5000, 'cost' => 2500],
+    ['id' => 'pr-iso', 'name' => 'Isotonik Botol', 'price' => 9000, 'cost' => 5500],
+  ],
+]);
+ok('owner simpan daftar minuman berhasil', count($prodSave['data']['products']) === 2 && (int)$prodSave['data']['products'][0]['cost'] === 2500);
+
+// Buat akun staf kasir lalu uji pembatasan akses & harga server
+call_api('POST', 'staff_create', [
+  'name' => 'Kasir Pagi',
+  'email' => 'kasir@vanogym.test',
+  'password' => 'kasir123',
+  'role' => 'staff',
+]);
+login_as($pdo, 'kasir@vanogym.test', 'kasir123');
+
+$staffDeniedProd = false;
+try { call_api('POST', 'products_save', ['products' => [['name' => 'Hacked', 'price' => 1, 'cost' => 0]]]); }
+catch (HttpException $e) { $staffDeniedProd = $e->status === 403; }
+ok('staf ditolak mengubah daftar minuman (403)', $staffDeniedProd);
+
+$staffDeniedExp = false;
+try { call_api('POST', 'expense_save', ['title' => 'Test', 'amount' => 1000]); }
+catch (HttpException $e) { $staffDeniedExp = $e->status === 403; }
+ok('staf ditolak mencatat modal/pengeluaran (403)', $staffDeniedExp);
+
+// Staf membuat order kasir (qty 5 air mineral + 1 fisit dengan harga dipalsukan -> server wajib pakai harga DB/plan)
+$staffSale = call_api('POST', 'sale_create', [
+  'items' => [
+    ['category' => 'drink', 'productId' => 'pr-air', 'qty' => 5, 'unitPrice' => 1],
+    ['category' => 'visit', 'itemName' => 'Fisit / Visit Harian', 'qty' => 1, 'unitPrice' => 1],
+  ],
+  'method' => 'Tunai',
+  'note' => 'Tamu pagi',
+]);
+$saleRec = $staffSale['data']['sales'][0] ?? null;
+$dailyPlanPrice = null;
+foreach ($staffSale['data']['plans'] as $pl) {
+  if ($pl['id'] === 'p-harian' || (int)$pl['days'] === 1) { $dailyPlanPrice = (int)$pl['price']; break; }
+}
+$expectedTotal = 5 * 5000 + ($dailyPlanPrice ?? 1);
+ok('staf catat pesanan memakai harga resmi server & menyembunyikan modal/cost di snapshot staf',
+  $saleRec && (int)$saleRec['totalAmount'] === $expectedTotal
+  && (int)$saleRec['totalCost'] === 0
+  && (int)$staffSale['data']['products'][0]['cost'] === 0
+  && count($staffSale['data']['expenses']) === 0
+);
+
+$staffDeniedDelSale = false;
+try { call_api('POST', 'sale_delete', ['saleId' => $staffSale['saleId']]); }
+catch (HttpException $e) { $staffDeniedDelSale = $e->status === 403; }
+ok('staf ditolak menghapus transaksi kasir (403)', $staffDeniedDelSale);
+
+// Login kembali sebagai Owner untuk verifikasi HPP/modal asli, catatan pengeluaran, dan penghapusan
+login_as($pdo, 'owner@vanogym.test', 'rahasia123');
+$ownerSnap = call_api('GET', 'snapshot');
+$ownerSale = $ownerSnap['data']['sales'][0] ?? null;
+ok('snapshot owner melihat modal/HPP asli transaksi staf', $ownerSale && (int)$ownerSale['totalCost'] === 12500);
+
+$expRes = call_api('POST', 'expense_save', ['title' => 'Kulak Air Dus', 'amount' => 70000, 'note' => 'Agen']);
+ok('owner mencatat modal/pengeluaran berhasil', !empty($expRes['expenseId']) && count($expRes['data']['expenses']) === 1 && (int)$expRes['data']['expenses'][0]['amount'] === 70000);
+
+$delExp = call_api('POST', 'expense_delete', ['expenseId' => $expRes['expenseId']]);
+$delSale = call_api('POST', 'sale_delete', ['saleId' => $staffSale['saleId']]);
+ok('owner dapat menghapus catatan modal dan transaksi kasir', count($delExp['data']['expenses']) === 0 && count($delSale['data']['sales']) === 0);
+
 $memPdo = new PDO('sqlite::memory:', null, null, [
   PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
   PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,

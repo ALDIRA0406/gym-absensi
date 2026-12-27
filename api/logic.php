@@ -393,8 +393,52 @@ function build_snapshot(PDO $pdo, array $user): array {
     'demo' => (bool)$p['demo'],
   ], $pdo->query('SELECT * FROM payments ORDER BY paid_at ASC')->fetchAll());
 
+  $isOwner = $user['role'] === 'owner';
+  $products = array_map(fn($pr) => [
+    'id' => $pr['id'],
+    'name' => $pr['name'],
+    'price' => (int)$pr['price'],
+    'cost' => $isOwner ? (int)$pr['cost'] : 0,
+  ], $pdo->query('SELECT * FROM products ORDER BY sort_order ASC, name ASC')->fetchAll());
+
+  $itemsBySale = [];
+  foreach ($pdo->query('SELECT * FROM sale_items')->fetchAll() as $it) {
+    $itemsBySale[$it['sale_id']][] = [
+      'id' => $it['id'],
+      'productId' => $it['product_id'],
+      'itemName' => $it['item_name'],
+      'category' => $it['category'],
+      'qty' => (int)$it['qty'],
+      'unitPrice' => (int)$it['unit_price'],
+      'unitCost' => $isOwner ? (int)$it['unit_cost'] : 0,
+      'subtotal' => (int)$it['subtotal'],
+      'costTotal' => $isOwner ? (int)$it['cost_total'] : 0,
+    ];
+  }
+  $sales = array_map(fn($sl) => [
+    'id' => $sl['id'],
+    'soldAt' => $sl['sold_at'],
+    'method' => $sl['method'],
+    'totalAmount' => (int)$sl['total_amount'],
+    'totalCost' => $isOwner ? (int)$sl['total_cost'] : 0,
+    'note' => $sl['note'],
+    'staff' => $sl['staff_name'],
+    'demo' => (bool)$sl['demo'],
+    'items' => $itemsBySale[$sl['id']] ?? [],
+  ], $pdo->query('SELECT * FROM sales ORDER BY sold_at ASC')->fetchAll());
+
+  $expenses = [];
   $users = [];
-  if ($user['role'] === 'owner') {
+  if ($isOwner) {
+    $expenses = array_map(fn($ex) => [
+      'id' => $ex['id'],
+      'spentAt' => $ex['spent_at'],
+      'title' => $ex['title'],
+      'amount' => (int)$ex['amount'],
+      'note' => $ex['note'],
+      'staff' => $ex['staff_name'],
+      'demo' => (bool)$ex['demo'],
+    ], $pdo->query('SELECT * FROM expenses ORDER BY spent_at ASC')->fetchAll());
     $users = array_map(fn($u) => [
       'id' => $u['id'],
       'name' => $u['name'],
@@ -410,10 +454,13 @@ function build_snapshot(PDO $pdo, array $user): array {
     'seq' => get_meta_int($pdo, 'seq', 0),
     'settings' => $settings,
     'plans' => $plans,
+    'products' => $products,
     'members' => $members,
     'sessions' => $sessions,
     'denied' => $denied,
     'payments' => $payments,
+    'sales' => $sales,
+    'expenses' => $expenses,
     'audit' => $audit,
     'users' => $users,
   ];
