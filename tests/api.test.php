@@ -270,13 +270,7 @@ $prodSave = call_api('POST', 'products_save', [
 ]);
 ok('owner simpan daftar minuman berhasil', count($prodSave['data']['products']) === 2 && (int)$prodSave['data']['products'][0]['cost'] === 2500);
 
-// Buat akun staf kasir lalu uji pembatasan akses & harga server
-call_api('POST', 'staff_create', [
-  'name' => 'Kasir Pagi',
-  'email' => 'kasir@vanogym.test',
-  'password' => 'kasir123',
-  'role' => 'staff',
-]);
+// Uji pembatasan akses & harga server sebagai akun staf (kasir@vanogym.test sudah aktif)
 login_as($pdo, 'kasir@vanogym.test', 'kasir123');
 
 $staffDeniedProd = false;
