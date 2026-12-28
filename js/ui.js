@@ -720,7 +720,7 @@ export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 
     </div>`;
 }
 
-const CARD_BG_SRC = 'img/card-bg.jpg?v=29';
+const CARD_BG_SRC = 'img/card-bg.jpg?v=30';
 const CARD_BLACK_PLATE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect width='100' height='100' fill='%23000000'/%3E%3C/svg%3E";
 
 /** Bangun HTML kartu member profesional (CR80 ukuran KTP/ATM 2-sisi atau Kartu Besar Potret). */
@@ -737,7 +737,7 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
         <img class="pic-bg-plate" src="${CARD_BLACK_PLATE}" alt="">
         <div class="pic-portrait-hero">
           <span class="pic-portrait-label">KARTU MEMBER RESMI</span>
-          <img class="pic-hero-img" src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="626" height="609">
+          <img class="pic-hero-img" src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="1100" height="500">
           <span class="pic-pill">MEMBER</span>
         </div>
         <div class="pic-accent"></div>
@@ -761,7 +761,7 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
       <div class="pic-cr-grid">
         <div class="pic-cr-left">
           <div class="pic-hero-art">
-            <img src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="626" height="609">
+            <img src="${CARD_BG_SRC}" alt="${esc(gymName)}" width="1100" height="500">
           </div>
           <div class="pic-info-box">
             <div class="pic-member-row">
@@ -869,7 +869,7 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     drawRoundRect(ctx, 14, 14, W - 28, H - 28, 16, '#000000', null, 0);
 
     // Area hero latar belakang tanpa tumpang tindih
-    drawContainedBg(ctx, 155, 24, 250, 194);
+    drawContainedBg(ctx, 90, 56, 380, 158);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffcc00';
@@ -1008,7 +1008,7 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   if (cardBgImg && cardBgImg.width > 0 && cardBgImg.height > 0) {
     ctx.save();
     ctx.globalAlpha = 0.1;
-    drawContainedBg(ctx, pad + 180, backY + 76, cardW - 360, backH - 126);
+    drawContainedBg(ctx, pad + 120, backY + 76, cardW - 240, backH - 126);
     ctx.restore();
     ctx.globalAlpha = 1;
   }
