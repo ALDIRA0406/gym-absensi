@@ -300,11 +300,13 @@ t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
   assert.match(cr80Html, /pic-bg-plate/);
   assert.match(cr80Html, /TATA TERTIB/);
   assert.match(cr80Html, /OFFICIAL MEMBER PASS/);
+  assert.doesNotMatch(cr80Html, />Paket<|>Berlaku s\.d\.<|>Terdaftar</);
 
   const portHtml = UI.buildMemberCardPrintHtml(m, { settings, layout: 'portrait', includeBack: false });
   assert.match(portHtml, /pro-id-portrait/);
   assert.match(portHtml, /img\/card-bg\.jpg/);
   assert.match(portHtml, /KARTU MEMBER RESMI/);
+  assert.doesNotMatch(portHtml, /Paket:|Mulai Aktif|Berlaku s\.d\.|Terdaftar:/);
 
   const pay = { id: 'pay-9988abc123', paidAt: '2026-12-26T13:08:40Z', planName: 'Harian', amount: 1000000, method: 'QRIS', kind: 'new', staff: 'Ruben', note: 'Lunas' };
   assert.equal(UI.receiptRefCode(pay), 'INV-ABC123');
@@ -399,6 +401,7 @@ await tAsync('kartu member CR80/potret dapat dirender menjadi PNG siap kirim ke 
     assert.equal(port.width, 560);
     assert.equal(port.height, 740);
     assert.ok(drawn.includes('KARTU MEMBER RESMI'));
+    assert.ok(!drawn.some((s) => /^(Paket|Berlaku s\.d\.|Mulai Aktif|Terdaftar)/.test(s)));
   } finally {
     globalThis.document = origDocument;
   }

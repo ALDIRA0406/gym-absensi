@@ -720,17 +720,13 @@ export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 
     </div>`;
 }
 
-const CARD_BG_SRC = 'img/card-bg.jpg?v=28';
+const CARD_BG_SRC = 'img/card-bg.jpg?v=29';
 const CARD_BLACK_PLATE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect width='100' height='100' fill='%23000000'/%3E%3C/svg%3E";
 
 /** Bangun HTML kartu member profesional (CR80 ukuran KTP/ATM 2-sisi atau Kartu Besar Potret). */
 export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80', includeBack = true } = {}) {
   const gymName = settings.gymName || 'Vano Gym';
   const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : 'Sesuai jam operasional';
-  const plan = planLabel(member);
-  const startStr = memberBoundaryLabel(member.startAt, member.start);
-  const endStr = memberBoundaryLabel(member.endAt, member.end);
-  const regStr = member.createdAt ? fmtDate(new Date(member.createdAt)) : '—';
   const av = member.photo
     ? `<img class="pic-avatar" src="${esc(member.photo)}" alt="Foto ${esc(member.name)}">`
     : `<div class="pic-avatar pic-initials">${esc(initials(member.name))}</div>`;
@@ -750,19 +746,12 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
             ${av}
             <div class="pic-member-meta">
               <b>${esc(member.name)}</b>
-              <div class="pic-meta-inline">
-                <span class="pic-code-chip">${esc(member.code)}</span>
-                <small>Paket: <b>${esc(plan)}</b></small>
-              </div>
+              <span class="pic-code-chip">${esc(member.code)}</span>
             </div>
           </div>
           <div class="pic-qr-wrap">${qrSvg(qrPayload(member))}<span>SCAN SAAT MASUK &amp; KELUAR</span></div>
-          <div class="pic-dates">
-            <div><span>Mulai Aktif</span><b>${esc(startStr)}</b></div>
-            <div><span>Berlaku s.d.</span><b class="pic-gold-val">${esc(endStr)}</b></div>
-          </div>
         </div>
-        <div class="pic-foot"><span>Terdaftar: ${esc(regStr)}</span><span>Buka: ${esc(hours)}</span></div>
+        <div class="pic-foot"><span>${esc(gymName)}</span><span>Buka: ${esc(hours)}</span></div>
       </div>`;
   }
 
@@ -781,11 +770,6 @@ export function buildMemberCardPrintHtml(member, { settings = {}, layout = 'cr80
                 <b>${esc(member.name)}</b>
                 <span class="pic-code-chip">${esc(member.code)}</span>
               </div>
-            </div>
-            <div class="pic-cr-info">
-              <div><span>Paket</span><b>${esc(plan)}</b></div>
-              <div><span>Berlaku s.d.</span><b class="pic-gold-val">${esc(endStr)}</b></div>
-              <div><span>Terdaftar</span><b>${esc(regStr)}</b></div>
             </div>
           </div>
         </div>
@@ -845,10 +829,6 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   if (typeof globalThis.qrcode !== 'function') throw new Error('Pustaka QR belum termuat.');
   const gymName = settings.gymName || 'Vano Gym';
   const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : 'Sesuai jam operasional';
-  const plan = planLabel(member);
-  const startStr = memberBoundaryLabel(member.startAt, member.start);
-  const endStr = memberBoundaryLabel(member.endAt, member.end);
-  const regStr = member.createdAt ? fmtDate(new Date(member.createdAt)) : '—';
   const payload = qrPayload(member);
   const [photoImg, cardBgImg] = await Promise.all([
     loadOptionalImage(member.photo || ''),
@@ -889,7 +869,7 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     drawRoundRect(ctx, 14, 14, W - 28, H - 28, 16, '#000000', '#ffcc00', 5);
 
     // Area hero latar belakang tanpa tumpang tindih
-    drawContainedBg(ctx, 160, 26, 240, 190);
+    drawContainedBg(ctx, 155, 24, 250, 194);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffcc00';
@@ -909,50 +889,30 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     ctx.lineTo(W - 34, 224);
     ctx.stroke();
 
-    // Identitas member
-    drawRoundRect(ctx, 34, 236, W - 68, 102, 12, '#12100d', '#9a7718', 1.5);
-    drawMemberAvatarOnCanvas(ctx, photoImg, member, 48, 249, 76, '#ffcc00');
+    // Identitas member (Nama + ID saja, tanpa paket/tanggal)
+    drawRoundRect(ctx, 34, 236, W - 68, 96, 12, '#12100d', '#9a7718', 1.5);
+    drawMemberAvatarOnCanvas(ctx, photoImg, member, 48, 247, 74, '#ffcc00');
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#ffffff';
-    drawFittedName(ctx, member.name, 138, 271, W - 190, 22, 15);
+    drawFittedName(ctx, member.name, 138, 270, W - 190, 24, 16);
 
-    drawRoundRect(ctx, 138, 294, 128, 28, 6, '#241b07', '#ffcc00', 1.2);
+    drawRoundRect(ctx, 138, 291, 136, 29, 6, '#241b07', '#ffcc00', 1.2);
     ctx.fillStyle = '#ffcc00';
-    ctx.font = 'bold 14.5px monospace';
+    ctx.font = 'bold 15.5px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(member.code || '—', 202, 308, 118);
+    ctx.fillText(member.code || '—', 206, 305.5, 126);
 
-    ctx.textAlign = 'left';
+    // Barcode QR diperbesar agar sangat jelas dan cepat dipindai
+    drawQrModules(ctx, payload, (W - 332) / 2, 346, 332, 'SCAN SAAT MASUK & KELUAR', '#ffcc00', 2.5);
+
     ctx.fillStyle = '#e5dcc9';
-    ctx.font = '600 14.5px sans-serif';
-    ctx.fillText(`Paket: ${plan}`, 278, 308, W - 324);
-
-    // Barcode QR kontras tinggi di dalam bingkai emas
-    drawQrModules(ctx, payload, (W - 252) / 2, 352, 252, 'SCAN SAAT MASUK & KELUAR', '#ffcc00', 2);
-
-    // Tanggal berlaku
-    const colW = (W - 84) / 2;
-    drawRoundRect(ctx, 34, 616, colW, 64, 10, '#12100d', '#9a7718', 1.5);
-    drawRoundRect(ctx, 50 + colW, 616, colW, 64, 10, '#12100d', '#9a7718', 1.5);
+    ctx.font = '600 13.5px sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#b8ae9e';
-    ctx.font = '600 12px sans-serif';
-    ctx.fillText('Mulai Aktif', 48, 636);
-    ctx.fillText('Berlaku s.d.', 64 + colW, 636);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 14.5px sans-serif';
-    ctx.fillText(startStr, 48, 661, colW - 24);
-    ctx.fillStyle = '#ffd84d';
-    ctx.fillText(endStr, 64 + colW, 661, colW - 24);
-
-    ctx.fillStyle = '#b8ae9e';
-    ctx.font = '500 13px sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(`Terdaftar: ${regStr}`, 34, 702, 220);
+    ctx.fillText(gymName, 34, 702, 220);
     ctx.textAlign = 'right';
     ctx.fillStyle = '#ffcc00';
-    ctx.font = '600 13px sans-serif';
+    ctx.font = '600 13.5px sans-serif';
     ctx.fillText(`Buka: ${hours}`, W - 34, 702, 260);
     return c;
   }
@@ -972,82 +932,54 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
-  // Sisi Depan CR80: latar hitam & bingkai emas sesuai desain customer, komposisi bebas tabrakan
+  // Sisi Depan CR80: latar hitam & bingkai emas, tanpa Paket/Berlaku/Terdaftar, barcode QR diperbesar
   drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#000000', '#ffcc00', 5);
 
   const leftX = pad + 18;
-  const leftW = 414;
-  drawContainedBg(ctx, leftX, pad + 12, leftW, 222);
+  const leftW = 368;
+  drawContainedBg(ctx, leftX, pad + 20, leftW, 272);
 
-  // Panel identitas member di kiri bawah (terpisah bersih dari logo di atas)
-  const boxY = pad + 244;
-  const boxH = frontH - 262;
+  // Panel identitas member di kiri bawah (hanya Foto + Nama + Kode)
+  const boxY = pad + 312;
+  const boxH = frontH - 330; // ~132px
   drawRoundRect(ctx, leftX, boxY, leftW, boxH, 12, '#12100d', '#9a7718', 1.5);
 
-  drawMemberAvatarOnCanvas(ctx, photoImg, member, leftX + 14, boxY + 14, 68, '#ffcc00');
+  drawMemberAvatarOnCanvas(ctx, photoImg, member, leftX + 14, boxY + 24, 84, '#ffcc00');
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffffff';
-  drawFittedName(ctx, member.name, leftX + 96, boxY + 34, leftW - 110, 21, 15);
+  drawFittedName(ctx, member.name, leftX + 114, boxY + 48, leftW - 130, 24, 16);
 
-  drawRoundRect(ctx, leftX + 96, boxY + 52, 130, 27, 6, '#241b07', '#ffcc00', 1.2);
+  drawRoundRect(ctx, leftX + 114, boxY + 72, 140, 31, 6, '#241b07', '#ffcc00', 1.2);
   ctx.fillStyle = '#ffcc00';
-  ctx.font = 'bold 14px monospace';
+  ctx.font = 'bold 15.5px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(member.code || '—', leftX + 161, boxY + 66, 120);
+  ctx.fillText(member.code || '—', leftX + 184, boxY + 87.5, 130);
 
-  const infoRows = [
-    ['Paket', plan, '#ffffff'],
-    ['Berlaku s.d.', endStr, '#ffd84d'],
-    ['Terdaftar', regStr, '#e5dcc9'],
-  ];
-  let iy = boxY + 106;
-  for (let i = 0; i < infoRows.length; i++) {
-    const [k, v, valCol] = infoRows[i];
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#b8ae9e';
-    ctx.font = '600 13.5px sans-serif';
-    ctx.fillText(k, leftX + 16, iy, 108);
-    ctx.fillStyle = valCol;
-    ctx.font = 'bold 14.5px sans-serif';
-    ctx.fillText(v, leftX + 126, iy, leftW - 142);
-    if (i < infoRows.length - 1) {
-      ctx.strokeStyle = '#2d2518';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(leftX + 16, iy + 17);
-      ctx.lineTo(leftX + leftW - 16, iy + 17);
-      ctx.stroke();
-    }
-    iy += 34;
-  }
-
-  // Kolom kanan: badge resmi + barcode QR kontras putih + info bawah sejajar
-  const rightX = leftX + leftW + 20;
-  const rightW = pad + cardW - 18 - rightX; // ~254px
-  drawRoundRect(ctx, rightX, pad + 18, rightW, 30, 15, '#241b07', '#ffcc00', 1.5);
+  // Kolom kanan diperlebar agar barcode QR jauh lebih besar & tajam
+  const rightX = leftX + leftW + 18;
+  const rightW = pad + cardW - 18 - rightX; // ~302px
+  drawRoundRect(ctx, rightX, pad + 18, rightW, 28, 14, '#241b07', '#ffcc00', 1.5);
   ctx.fillStyle = '#ffcc00';
   ctx.textAlign = 'center';
   ctx.font = 'bold 11.5px sans-serif';
-  ctx.fillText('OFFICIAL MEMBER PASS', rightX + rightW / 2, pad + 33, rightW - 16);
+  ctx.fillText('OFFICIAL MEMBER PASS', rightX + rightW / 2, pad + 32, rightW - 16);
 
-  drawQrModules(ctx, payload, rightX, pad + 60, rightW, 'SCAN QR', '#ffcc00', 2);
+  drawQrModules(ctx, payload, rightX, pad + 56, rightW, 'SCAN QR', '#ffcc00', 2.5);
 
-  const qrFootY = pad + 60 + rightW + 14;
+  const qrFootY = pad + 56 + rightW + 12;
   const qrFootH = pad + frontH - 18 - qrFootY;
-  drawRoundRect(ctx, rightX, qrFootY, rightW, qrFootH, 12, '#12100d', '#9a7718', 1.5);
-  drawRoundRect(ctx, rightX + (rightW - 94) / 2, qrFootY + 14, 94, 24, 12, '#ffcc00', null);
+  drawRoundRect(ctx, rightX, qrFootY, rightW, qrFootH, 10, '#12100d', '#9a7718', 1.5);
+  drawRoundRect(ctx, rightX + 14, qrFootY + (qrFootH - 24) / 2, 86, 24, 12, '#ffcc00', null);
   ctx.fillStyle = '#141008';
   ctx.textAlign = 'center';
-  ctx.font = 'bold 11.5px sans-serif';
-  ctx.fillText('QR PASS', rightX + rightW / 2, qrFootY + 26);
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('QR PASS', rightX + 57, qrFootY + qrFootH / 2);
 
   ctx.fillStyle = '#e5dcc9';
-  ctx.font = '600 12.5px sans-serif';
-  ctx.fillText(gymName, rightX + rightW / 2, qrFootY + 58, rightW - 20);
-  ctx.fillStyle = '#b8ae9e';
-  ctx.font = '500 11.5px sans-serif';
-  ctx.fillText('Scan saat masuk & keluar', rightX + rightW / 2, qrFootY + 82, rightW - 20);
+  ctx.textAlign = 'right';
+  ctx.font = '600 13px sans-serif';
+  ctx.fillText(gymName, rightX + rightW - 16, qrFootY + qrFootH / 2, rightW - 120);
 
   if (!includeBack) return c;
 

@@ -26,7 +26,7 @@ import {
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
   receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
   beep, resizePhoto,
-} from './ui.js?v=25';
+} from './ui.js?v=26';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -2043,12 +2043,12 @@ async function viewMember(id, isStale = () => false) {
         <div class="print-area">
           <div class="card-id">
             <div class="card-id-hero">
-              <img class="card-id-bg" src="img/card-bg.jpg?v=28" alt="${esc(d.settings.gymName)}" width="626" height="609" decoding="async">
+              <img class="card-id-bg" src="img/card-bg.jpg?v=29" alt="${esc(d.settings.gymName)}" width="626" height="609" decoding="async">
               <span class="card-id-pill">OFFICIAL MEMBER</span>
             </div>
             <div class="card-id-accent"></div>
             <div class="body">
-              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b class="card-id-name">${esc(m.name)}</b><div class="card-id-sub">${esc(planLabel(m))}${m.endAt ? ` · s.d. ${esc(fmtDateTimeShort(new Date(m.endAt)))}` : (m.end ? ` · s.d. ${fmtDate(parseDateKey(m.end))}` : '')}</div></div></div>
+              <div class="row" style="flex-wrap:nowrap">${avatar(m, 'lg')}<div><b class="card-id-name">${esc(m.name)}</b></div></div>
               <div class="qr">${qrSvg(qrPayload(m))}</div>
               <div class="code">${esc(m.code)}</div>
             </div>
