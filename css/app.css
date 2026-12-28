@@ -231,7 +231,7 @@ tr.row-link:hover td { background: var(--surface-2); }
 
 /* ---------- Kartu member ---------- */
 .print-area { max-width: 100%; min-width: 0; }
-.card-id { width: min(340px, 100%); max-width: 100%; border: 2.5px solid #ffcc00; border-radius: 10px; background: #000000; color: #f7f3ec; overflow: hidden; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
+.card-id { width: min(340px, 100%); max-width: 100%; border: 0; border-radius: 10px; background: #000000; color: #f7f3ec; overflow: hidden; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25); }
 .card-id-hero { position: relative; background: #000000; padding: 10px 12px 8px; display: grid; justify-items: center; gap: 4px; }
 .card-id-bg { width: 146px; max-width: 100%; height: auto; display: block; }
 .card-id-pill { font-size: .58rem; font-weight: 700; letter-spacing: .1em; color: #ffcc00; background: #241b07; border: 1px solid #ffcc00; border-radius: 999px; padding: 1px 8px; }
@@ -446,11 +446,11 @@ body.kiosk-mode .kiosk-bar { display: flex; }
 #dlg .pro-receipt-thermal { width: 100%; max-width: 344px; }
 .pro-id-cut { font-size: .74rem; color: #5f584e; border-top: 1.5px dashed #8a8175; width: 85.6mm; max-width: 100%; text-align: center; padding-top: 4px; }
 .pro-id-card {
-  position: relative; width: 85.6mm; min-height: 54mm; border: 2.5px solid #ffcc00; border-radius: 8px; overflow: hidden;
+  position: relative; width: 85.6mm; min-height: 54mm; border: 0; border-radius: 8px; overflow: hidden;
   display: flex; flex-direction: column; background: #000000; color: #ffffff;
 }
 .pro-id-portrait {
-  position: relative; width: 90mm; max-width: 100%; border: 2.5px solid #ffcc00; border-radius: 9px; overflow: hidden;
+  position: relative; width: 90mm; max-width: 100%; border: 0; border-radius: 9px; overflow: hidden;
   display: flex; flex-direction: column; background: #000000; color: #ffffff;
 }
 .pic-bg-plate {

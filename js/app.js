@@ -26,7 +26,7 @@ import {
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
   receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
   beep, resizePhoto,
-} from './ui.js?v=26';
+} from './ui.js?v=27';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));

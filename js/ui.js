@@ -865,8 +865,8 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, W, H);
 
-    // Kartu hitam berbingkai emas sesuai desain customer
-    drawRoundRect(ctx, 14, 14, W - 28, H - 28, 16, '#000000', '#ffcc00', 5);
+    // Kartu hitam bersih tanpa list pinggir kuning sesuai desain customer
+    drawRoundRect(ctx, 14, 14, W - 28, H - 28, 16, '#000000', null, 0);
 
     // Area hero latar belakang tanpa tumpang tindih
     drawContainedBg(ctx, 155, 24, 250, 194);
@@ -932,8 +932,8 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
-  // Sisi Depan CR80: latar hitam & bingkai emas, tanpa Paket/Berlaku/Terdaftar, barcode QR diperbesar
-  drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#000000', '#ffcc00', 5);
+  // Sisi Depan CR80: latar hitam bersih tanpa list pinggir kuning, tanpa Paket/Berlaku/Terdaftar, barcode QR diperbesar
+  drawRoundRect(ctx, pad, pad, cardW, frontH, 16, '#000000', null, 0);
 
   const leftX = pad + 18;
   const leftW = 368;
@@ -1002,9 +1002,9 @@ export async function memberCardPassCanvas(member, { settings = {}, layout = 'cr
   ctx.font = '600 12px sans-serif';
   ctx.fillText('✂ Lipat / potong pada garis ini untuk laminating', W / 2, cutY);
 
-  // Sisi Belakang CR80 (serasi hitam & emas dengan watermark halus)
+  // Sisi Belakang CR80 (serasi hitam bersih tanpa list pinggir kuning dengan watermark halus)
   const backY = pad + frontH + gapH;
-  drawRoundRect(ctx, pad, backY, cardW, backH, 16, '#000000', '#ffcc00', 5);
+  drawRoundRect(ctx, pad, backY, cardW, backH, 16, '#000000', null, 0);
   if (cardBgImg && cardBgImg.width > 0 && cardBgImg.height > 0) {
     ctx.save();
     ctx.globalAlpha = 0.1;
