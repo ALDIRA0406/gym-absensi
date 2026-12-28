@@ -26,7 +26,7 @@ import {
   receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
   receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
   beep, resizePhoto,
-} from './ui.js?v=24';
+} from './ui.js?v=25';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -2043,7 +2043,7 @@ async function viewMember(id, isStale = () => false) {
         <div class="print-area">
           <div class="card-id">
             <div class="card-id-hero">
-              <img class="card-id-bg" src="img/card-bg.jpg?v=27" alt="${esc(d.settings.gymName)}" width="626" height="609" decoding="async">
+              <img class="card-id-bg" src="img/card-bg.jpg?v=28" alt="${esc(d.settings.gymName)}" width="626" height="609" decoding="async">
               <span class="card-id-pill">OFFICIAL MEMBER</span>
             </div>
             <div class="card-id-accent"></div>

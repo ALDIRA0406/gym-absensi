@@ -720,7 +720,7 @@ export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 
     </div>`;
 }
 
-const CARD_BG_SRC = 'img/card-bg.jpg?v=27';
+const CARD_BG_SRC = 'img/card-bg.jpg?v=28';
 const CARD_BLACK_PLATE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3Crect width='100' height='100' fill='%23000000'/%3E%3C/svg%3E";
 
 /** Bangun HTML kartu member profesional (CR80 ukuran KTP/ATM 2-sisi atau Kartu Besar Potret). */
