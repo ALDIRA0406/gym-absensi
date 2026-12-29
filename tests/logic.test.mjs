@@ -354,6 +354,48 @@ t('cetak kartu member CR80/potret dan struk termal/A4 profesional', () => {
     assert.ok(drawnTexts.includes('LUNAS'));
     assert.ok(drawnTexts.includes('INV-ABC123'));
     assert.ok(drawnTexts.some((s) => /Rp\s?1\.000\.000/.test(s)));
+
+    drawnTexts.length = 0;
+    const sale = {
+      id: 'sale-9988xyz789',
+      soldAt: '2026-12-29T14:40:00Z',
+      method: 'Tunai',
+      totalAmount: 73000,
+      note: 'budi',
+      staff: 'Ruben',
+      items: [
+        { itemName: 'Fisit / Visit Harian', qty: 1, unitPrice: 40000, subtotal: 40000 },
+        { itemName: 'jus suplemen', qty: 1, unitPrice: 33000, subtotal: 33000 },
+      ],
+    };
+    assert.equal(UI.saleReceiptRefCode(sale), 'KSR-XYZ789');
+    const sThHtml = UI.buildSaleReceiptPrintHtml(sale, { settings, layout: 'thermal' });
+    assert.match(sThHtml, /pro-receipt-thermal/);
+    assert.match(sThHtml, /KSR-XYZ789/);
+    assert.match(sThHtml, /Fisit \/ Visit Harian/);
+    assert.match(sThHtml, /jus suplemen/);
+    assert.match(sThHtml, /budi/);
+    assert.match(sThHtml, /Rp\s?73\.000/);
+
+    const sA4Html = UI.buildSaleReceiptPrintHtml(sale, { settings, layout: 'a4' });
+    assert.match(sA4Html, /pro-receipt-a4/);
+    assert.match(sA4Html, /Kuitansi Pembayaran Kasir/);
+    assert.match(sA4Html, /Fisit \/ Visit Harian/);
+    assert.match(sA4Html, /Rp\s?73\.000/);
+
+    const sWaMsg = UI.buildSaleReceiptWaMessage(sale, { settings });
+    assert.match(sWaMsg, /KSR-XYZ789/);
+    assert.match(sWaMsg, /Fisit \/ Visit Harian ×1/);
+    assert.match(sWaMsg, /Rp\s?73\.000/);
+
+    const sc = UI.saleReceiptCardCanvas(sale, { settings });
+    assert.equal(sc.width, 540);
+    assert.ok(sc.height > 400);
+    assert.ok(drawnTexts.includes('Vano Gym'));
+    assert.ok(drawnTexts.includes('LUNAS'));
+    assert.ok(drawnTexts.includes('KSR-XYZ789'));
+    assert.ok(drawnTexts.includes('Fisit / Visit Harian ×1'));
+    assert.ok(drawnTexts.some((s) => /Rp\s?73\.000/.test(s)));
   } finally {
     globalThis.document = origDocument;
   }

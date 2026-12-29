@@ -23,10 +23,13 @@ import {
 import {
   $, $$, toast, openDialog, confirmDialog, qrSvg, qrPayload, qrCardCanvas, qrCardBlob, downloadQrPng, loadQrLib,
   avatar, statusChip, planLabel, expiryText, waCardSubtitle, needsWaReminder, buildMemberWaMessage, buildMemberWaUrl,
-  receiptRefCode, buildReceiptPrintHtml, buildMemberCardPrintHtml, buildReceiptWaMessage,
-  receiptCardCanvas, receiptCardBlob, downloadReceiptPng, memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
+  receiptRefCode, saleReceiptRefCode, buildReceiptPrintHtml, buildSaleReceiptPrintHtml, buildMemberCardPrintHtml,
+  buildReceiptWaMessage, buildSaleReceiptWaMessage,
+  receiptCardCanvas, receiptCardBlob, downloadReceiptPng,
+  saleReceiptCardCanvas, saleReceiptCardBlob, downloadSaleReceiptPng,
+  memberCardPassCanvas, memberCardPassBlob, downloadMemberCardPng,
   beep, resizePhoto,
-} from './ui.js?v=28';
+} from './ui.js?v=29';
 
 let reportModPromise = null;
 const loadReport = () => (reportModPromise ??= import('./report.js'));
@@ -564,21 +567,43 @@ function openCardPrintDialog(member, onPhoneSaved = null) {
   });
 }
 
-function openReceiptDialog(pay, member, onPhoneSaved = null) {
+function openSaleReceiptWaDialog(sale) {
   const d = getDb();
-  const kindLabel = PAY_KIND_LABEL[pay.kind] ?? pay.kind ?? 'Pembayaran';
-  const summaryText = buildReceiptWaMessage(pay, member, { settings: d.settings, kindLabel });
+  const opts = { settings: d.settings };
+  const ref = saleReceiptRefCode(sale);
+  let previewUrl = '';
+  let recErr = '';
+  try {
+    previewUrl = saleReceiptCardCanvas(sale, opts).toDataURL('image/png');
+  } catch (err) {
+    recErr = err.message || 'Gambar struk belum siap.';
+  }
 
+  openWaShareDialog({
+    title: 'Kirim Struk Kasir ke WA',
+    previewUrl,
+    previewAlt: `Struk ${ref}`,
+    previewErr: recErr,
+    previewCaption: `Gambar struk ${ref} siap kirim`,
+    shareTitle: `Struk ${d.settings.gymName || 'Gym'} (${ref})`,
+    itemLabel: 'struk kasir',
+    member: null,
+    defaultMessage: buildSaleReceiptWaMessage(sale, opts),
+    fileName: `Struk-${ref}.png`,
+    buildBlob: () => saleReceiptCardBlob(sale, opts),
+    downloadPng: () => downloadSaleReceiptPng(sale, opts),
+  });
+}
+
+function openPrintableReceiptModal({ dialogTitle, summaryText, renderHtml, onOpenWa }) {
   let layout = 'thermal';
-  const renderReceipt = () => buildReceiptPrintHtml(pay, member, { settings: d.settings, kindLabel, layout });
-
   const dlg = openDialog(
-    `<h2>Bukti Pembayaran</h2>
+    `<h2>${esc(dialogTitle)}</h2>
      <div class="seg" role="group" aria-label="Format struk" style="display:grid;grid-template-columns:1fr 1fr;width:100%">
        <button type="button" data-rec-layout="thermal" aria-pressed="true">Struk Kasir (80mm)</button>
        <button type="button" data-rec-layout="a4" aria-pressed="false">Kuitansi Resmi (A4)</button>
      </div>
-     <div class="print-preview-wrap" id="rec-print-preview">${renderReceipt()}</div>
+     <div class="print-preview-wrap" id="rec-print-preview">${renderHtml(layout)}</div>
      <div class="dialog-actions">
        <button class="btn" type="button" data-close>Tutup</button>
        <button class="btn" type="button" id="copy-receipt">Salin struk</button>
@@ -593,7 +618,7 @@ function openReceiptDialog(pay, member, onPhoneSaved = null) {
     b.addEventListener('click', () => {
       layout = b.dataset.recLayout;
       $$('[data-rec-layout]', dlg).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      prevEl.innerHTML = renderReceipt();
+      prevEl.innerHTML = renderHtml(layout);
     });
   });
   $('#copy-receipt', dlg)?.addEventListener('click', async () => {
@@ -606,10 +631,31 @@ function openReceiptDialog(pay, member, onPhoneSaved = null) {
   });
   $('#wa-receipt', dlg)?.addEventListener('click', () => {
     dlg.close();
-    openReceiptWaDialog(pay, member, onPhoneSaved);
+    onOpenWa?.();
   });
   $('#print-receipt', dlg)?.addEventListener('click', () => {
-    printStageHtml(renderReceipt());
+    printStageHtml(renderHtml(layout));
+  });
+}
+
+function openReceiptDialog(pay, member, onPhoneSaved = null) {
+  const d = getDb();
+  const kindLabel = PAY_KIND_LABEL[pay.kind] ?? pay.kind ?? 'Pembayaran';
+  openPrintableReceiptModal({
+    dialogTitle: 'Bukti Pembayaran',
+    summaryText: buildReceiptWaMessage(pay, member, { settings: d.settings, kindLabel }),
+    renderHtml: (layout) => buildReceiptPrintHtml(pay, member, { settings: d.settings, kindLabel, layout }),
+    onOpenWa: () => openReceiptWaDialog(pay, member, onPhoneSaved),
+  });
+}
+
+function openSaleReceiptDialog(sale) {
+  const d = getDb();
+  openPrintableReceiptModal({
+    dialogTitle: 'Cetak Struk Kasir',
+    summaryText: buildSaleReceiptWaMessage(sale, { settings: d.settings }),
+    renderHtml: (layout) => buildSaleReceiptPrintHtml(sale, { settings: d.settings, layout }),
+    onOpenWa: () => openSaleReceiptWaDialog(sale),
   });
 }
 
@@ -1513,7 +1559,7 @@ function viewCashier() {
           <div class="table-wrap" style="max-height:380px">
             <table>
               <thead>
-                <tr><th>Jam</th><th>Pesanan</th><th class="r">Qty</th><th>Metode</th><th class="r">Total</th><th>Kasir</th>${isOwner ? '<th class="r">Aksi</th>' : ''}</tr>
+                <tr><th>Jam</th><th>Pesanan</th><th class="r">Qty</th><th>Metode</th><th class="r">Total</th><th>Kasir</th><th class="r">Aksi</th></tr>
               </thead>
               <tbody>
                 ${todaySales.map((sl) => {
@@ -1527,7 +1573,7 @@ function viewCashier() {
                     <td>${esc(sl.method)}</td>
                     <td class="r"><b>${rupiah(sl.totalAmount)}</b></td>
                     <td>${esc(sl.staff || '—')}</td>
-                    ${isOwner ? `<td class="r"><button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button></td>` : ''}
+                    <td class="r" style="white-space:nowrap"><button type="button" class="btn small" data-sale-receipt="${esc(sl.id)}">Cetak Struk</button>${isOwner ? ` <button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button>` : ''}</td>
                   </tr>`;
                 }).join('')}
               </tbody>
@@ -1636,6 +1682,13 @@ function viewCashier() {
         toast(err.message || String(err), 5000);
         submitBtn.disabled = false; submitBtn.textContent = 'Catat Pesanan';
       }
+      return;
+    }
+
+    const recSale = e.target.closest('[data-sale-receipt]');
+    if (recSale) {
+      const sl = (getDb().sales || []).find((x) => x.id === recSale.dataset.saleReceipt);
+      if (sl) openSaleReceiptDialog(sl);
       return;
     }
 
@@ -2496,7 +2549,7 @@ async function viewReports(_arg, isStale = () => false) {
           <tbody>${[...sls].reverse().slice(0, 50).map((sl) => {
             const t = new Date(sl.soldAt);
             const desc = (sl.items || []).map((it) => `${esc(it.itemName)} ×${it.qty}`).join(', ');
-            return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${desc}${sl.note ? `<div class="muted" style="font-size:12px">${esc(sl.note)}</div>` : ''}</td><td>${esc(sl.method)}</td><td class="r"><b>${rupiah(sl.totalAmount)}</b></td><td>${esc(sl.staff || '—')}</td><td class="r"><button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button></td></tr>`;
+            return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${desc}${sl.note ? `<div class="muted" style="font-size:12px">${esc(sl.note)}</div>` : ''}</td><td>${esc(sl.method)}</td><td class="r"><b>${rupiah(sl.totalAmount)}</b></td><td>${esc(sl.staff || '—')}</td><td class="r" style="white-space:nowrap"><button type="button" class="btn small" data-sale-receipt="${esc(sl.id)}">Cetak Struk</button> <button type="button" class="btn small danger" data-del-sale="${esc(sl.id)}">Hapus</button></td></tr>`;
           }).join('')}</tbody>
         </table></div>
       </section>` : ''}
@@ -2516,7 +2569,7 @@ async function viewReports(_arg, isStale = () => false) {
       ${pays.length ? `
       <section class="panel" style="margin-top:16px">
         <div class="panel-head"><h3>Pembayaran Member Periode Ini</h3><strong>${rupiah(fin.visitCount || fin.memberCount ? pays.reduce((s, p) => s + (Number(p.amount) || 0), 0) : 0)} · ${pays.length} transaksi</strong></div>
-        <div class="table-wrap" style="max-height:280px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Paket</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th></tr></thead><tbody>${[...pays].reverse().slice(0, 40).map((p) => { const t = new Date(p.paidAt); const mb = findMemberById(p.memberId); return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${esc(mb?.name ?? '?')}</td><td>${esc(p.planName || '—')}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td></tr>`; }).join('')}</tbody></table></div>
+        <div class="table-wrap" style="max-height:280px"><table><thead><tr><th>Tanggal</th><th>Member</th><th>Paket</th><th>Metode</th><th class="r">Nominal</th><th>Kasir</th><th class="r">Aksi</th></tr></thead><tbody>${[...pays].reverse().slice(0, 40).map((p) => { const t = new Date(p.paidAt); const mb = findMemberById(p.memberId); return `<tr><td>${fmtDate(t)} ${timeStr(t, false)}</td><td>${esc(mb?.name ?? '?')}</td><td>${esc(p.planName || '—')}</td><td>${esc(p.method)}</td><td class="r"><b>${rupiah(p.amount)}</b></td><td>${esc(p.staff || '—')}</td><td class="r" style="white-space:nowrap"><button type="button" class="btn small" data-pay-receipt="${esc(p.id)}">Cetak Struk</button></td></tr>`; }).join('')}</tbody></table></div>
       </section>` : ''}` : '';
 
     $('#rep').innerHTML = `
@@ -2564,6 +2617,20 @@ async function viewReports(_arg, isStale = () => false) {
   view.addEventListener('click', async (e) => {
     const k = e.target.closest('[data-kind]');
     if (k) { repState.kind = k.dataset.kind; render(); return; }
+
+    const recSale = e.target.closest('[data-sale-receipt]');
+    if (recSale) {
+      const sl = (getDb().sales || []).find((x) => x.id === recSale.dataset.saleReceipt);
+      if (sl) openSaleReceiptDialog(sl);
+      return;
+    }
+
+    const recPay = e.target.closest('[data-pay-receipt]');
+    if (recPay) {
+      const pay = (getDb().payments || []).find((x) => x.id === recPay.dataset.payReceipt);
+      if (pay) openReceiptDialog(pay, findMemberById(pay.memberId));
+      return;
+    }
 
     const delSale = e.target.closest('[data-del-sale]');
     if (delSale) {

@@ -463,11 +463,39 @@ export async function resizePhoto(file, max = 240) {
   return c.toDataURL('image/jpeg', 0.82);
 }
 
-/** Nomor referensi transaksi singkat dan konsisten untuk struk. */
+function formatReceiptCode(id, dateLike, prefix = 'INV') {
+  const clean = String(id ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  const tail = clean.slice(-6) || String(new Date(dateLike || Date.now()).getTime()).slice(-6);
+  return `${prefix}-${tail.padStart(4, '0')}`;
+}
+
+/** Nomor referensi transaksi singkat dan konsisten untuk struk pembayaran member. */
 export function receiptRefCode(pay) {
-  const clean = String(pay?.id ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-  const tail = clean.slice(-6) || String(new Date(pay?.paidAt || Date.now()).getTime()).slice(-6);
-  return `INV-${tail.padStart(4, '0')}`;
+  return formatReceiptCode(pay?.id, pay?.paidAt, 'INV');
+}
+
+/** Nomor referensi transaksi singkat dan konsisten untuk struk pesanan kasir. */
+export function saleReceiptRefCode(sale) {
+  return formatReceiptCode(sale?.id, sale?.soldAt, 'KSR');
+}
+
+function normalizeSaleReceiptData(sale) {
+  const rawItems = Array.isArray(sale?.items) ? sale.items : [];
+  const items = rawItems.map((it) => {
+    const qty = Math.max(1, Number(it?.qty) || 0);
+    const unitPrice = Math.max(0, Number(it?.unitPrice) || 0);
+    const subtotal = it?.subtotal != null ? Math.max(0, Number(it.subtotal) || 0) : qty * unitPrice;
+    return {
+      itemName: String(it?.itemName || 'Item'),
+      qty,
+      unitPrice,
+      subtotal,
+    };
+  });
+  const totalQty = items.reduce((s, x) => s + x.qty, 0);
+  const computedTotal = items.reduce((s, x) => s + x.subtotal, 0);
+  const totalAmount = sale?.totalAmount != null ? Math.max(0, Number(sale.totalAmount) || 0) : computedTotal;
+  return { items, totalQty, totalAmount };
 }
 
 /** Susun teks WhatsApp bukti pembayaran resmi siap kirim ke member. */
@@ -495,30 +523,33 @@ export function buildReceiptWaMessage(pay, member, { settings = {}, kindLabel = 
   return lines.join('\n');
 }
 
-/** Bangun canvas gambar PNG struk pembayaran siap kirim ke WhatsApp atau diunduh. */
-export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pembayaran' } = {}) {
-  const t = new Date(pay.paidAt);
+/** Susun teks WhatsApp struk pesanan kasir siap kirim ke pembeli. */
+export function buildSaleReceiptWaMessage(sale, { settings = {} } = {}) {
+  const t = new Date(sale.soldAt);
+  const gym = settings.gymName || 'Vano Gym';
+  const ref = saleReceiptRefCode(sale);
+  const { items, totalQty, totalAmount } = normalizeSaleReceiptData(sale);
+  const lines = [
+    sale.note ? `Halo *${sale.note}*,` : 'Halo,',
+    '',
+    `Berikut struk pembayaran kasir *${gym}* *(LUNAS)*:`,
+    `• No. Struk: *${ref}*`,
+    `• Tanggal: ${fmtDateTime(t)}`,
+    '• Pesanan:',
+    ...(items.length
+      ? items.map((it) => `  - ${it.itemName} ×${it.qty} (${rupiah(it.subtotal)})`)
+      : ['  - Pesanan kasir']),
+    `• Total (${totalQty} item): *${rupiah(totalAmount)}* (${sale.method || 'Tunai'})`,
+    `• Kasir: ${sale.staff || '—'}`,
+    '',
+    'Simpan struk pembayaran ini & gambar struk terlampir. Terima kasih telah berkunjung!',
+  ];
+  return lines.join('\n');
+}
+
+function drawReceiptCardFromSections({ settings = {}, subtitle, rowsTop, rowsDetail, detailLabelMaxW = 130, totalAmount, footerText }) {
   const gymName = settings.gymName || 'Vano Gym';
   const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : '';
-  const ref = receiptRefCode(pay);
-  const activePeriod = member && (member.endAt || member.end)
-    ? `${memberBoundaryLabel(member.startAt, member.start)} s.d. ${memberBoundaryLabel(member.endAt, member.end)}`
-    : '';
-
-  const rowsTop = [
-    ['No. Struk', ref],
-    ['Tanggal', fmtDateTime(t)],
-    ['Kasir', pay.staff || '—'],
-  ];
-  const rowsDetail = [
-    ['Member', member?.name || '—'],
-    ['Kode ID', member?.code || '—'],
-    ['Paket', pay.planName || '—'],
-    ['Jenis', kindLabel],
-  ];
-  if (activePeriod) rowsDetail.push(['Masa Aktif', activePeriod]);
-  rowsDetail.push(['Metode', pay.method || 'Tunai']);
-  if (pay.note) rowsDetail.push(['Catatan', pay.note]);
 
   const W = 540;
   const padX = 28;
@@ -552,7 +583,7 @@ export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pem
 
   ctx.fillStyle = '#dfd5c7';
   ctx.font = '600 13px sans-serif';
-  ctx.fillText('BUKTI PEMBAYARAN RESMI', padX, 60, W - padX * 2 - 110);
+  ctx.fillText(subtitle, padX, 60, W - padX * 2 - 110);
   if (hours) {
     ctx.fillStyle = '#b9ad9e';
     ctx.font = '500 12px sans-serif';
@@ -567,22 +598,23 @@ export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pem
   ctx.fillText('LUNAS', W - padX - 44, 37);
 
   let y = headerH + 26;
-  const drawRows = (rows) => {
+  const drawRows = (rows, leftMaxW = 130) => {
+    const rightMaxW = W - padX * 2 - leftMaxW - 10;
     for (const [k, v] of rows) {
       ctx.textAlign = 'left';
       ctx.fillStyle = '#6f665a';
       ctx.font = '500 15px sans-serif';
-      ctx.fillText(k, padX, y, 130);
+      ctx.fillText(String(k), padX, y, leftMaxW);
 
       ctx.textAlign = 'right';
       ctx.fillStyle = '#1b1713';
       ctx.font = 'bold 15px sans-serif';
-      ctx.fillText(String(v), W - padX, y, W - padX * 2 - 140);
+      ctx.fillText(String(v), W - padX, y, rightMaxW);
       y += rowH;
     }
   };
 
-  drawRows(rowsTop);
+  drawRows(rowsTop, 130);
   ctx.strokeStyle = '#ddd4c8';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -591,7 +623,7 @@ export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pem
   ctx.stroke();
   y += 14;
 
-  drawRows(rowsDetail);
+  drawRows(rowsDetail, detailLabelMaxW);
   y += 8;
 
   // Kotak Total Bayar
@@ -604,15 +636,76 @@ export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pem
   ctx.textAlign = 'right';
   ctx.fillStyle = '#171411';
   ctx.font = 'bold 23px sans-serif';
-  ctx.fillText(rupiah(pay.amount), W - padX - 16, y + 29, 260);
+  ctx.fillText(rupiah(totalAmount), W - padX - 16, y + 29, 260);
   y += 84;
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#6f665a';
   ctx.font = '500 12.5px sans-serif';
-  ctx.fillText('Simpan struk ini sebagai bukti sah. Scan kartu QR saat masuk & keluar.', W / 2, y, W - padX * 2);
+  ctx.fillText(footerText, W / 2, y, W - padX * 2);
 
   return c;
+}
+
+/** Bangun canvas gambar PNG struk pembayaran siap kirim ke WhatsApp atau diunduh. */
+export function receiptCardCanvas(pay, member, { settings = {}, kindLabel = 'Pembayaran' } = {}) {
+  const t = new Date(pay.paidAt);
+  const ref = receiptRefCode(pay);
+  const activePeriod = member && (member.endAt || member.end)
+    ? `${memberBoundaryLabel(member.startAt, member.start)} s.d. ${memberBoundaryLabel(member.endAt, member.end)}`
+    : '';
+
+  const rowsTop = [
+    ['No. Struk', ref],
+    ['Tanggal', fmtDateTime(t)],
+    ['Kasir', pay.staff || '—'],
+  ];
+  const rowsDetail = [
+    ['Member', member?.name || '—'],
+    ['Kode ID', member?.code || '—'],
+    ['Paket', pay.planName || '—'],
+    ['Jenis', kindLabel],
+  ];
+  if (activePeriod) rowsDetail.push(['Masa Aktif', activePeriod]);
+  rowsDetail.push(['Metode', pay.method || 'Tunai']);
+  if (pay.note) rowsDetail.push(['Catatan', pay.note]);
+
+  return drawReceiptCardFromSections({
+    settings,
+    subtitle: 'BUKTI PEMBAYARAN RESMI',
+    rowsTop,
+    rowsDetail,
+    totalAmount: pay.amount,
+    footerText: 'Simpan struk ini sebagai bukti sah. Scan kartu QR saat masuk & keluar.',
+  });
+}
+
+/** Bangun canvas gambar PNG struk pesanan kasir siap kirim ke WhatsApp atau diunduh. */
+export function saleReceiptCardCanvas(sale, { settings = {} } = {}) {
+  const t = new Date(sale.soldAt);
+  const ref = saleReceiptRefCode(sale);
+  const { items, totalQty, totalAmount } = normalizeSaleReceiptData(sale);
+  const rowsTop = [
+    ['No. Struk', ref],
+    ['Tanggal', fmtDateTime(t)],
+    ['Kasir', sale.staff || '—'],
+    ['Metode', sale.method || 'Tunai'],
+  ];
+  if (sale.note) rowsTop.push(['Pembeli / Cat.', sale.note]);
+  const rowsDetail = items.length
+    ? items.map((it) => [`${it.itemName} ×${it.qty}`, rupiah(it.subtotal)])
+    : [['Pesanan kasir', rupiah(totalAmount)]];
+  rowsDetail.push(['Total Item', `${totalQty} item`]);
+
+  return drawReceiptCardFromSections({
+    settings,
+    subtitle: 'STRUK PEMBAYARAN KASIR',
+    rowsTop,
+    rowsDetail,
+    detailLabelMaxW: 320,
+    totalAmount,
+    footerText: 'Simpan struk ini sebagai bukti pembayaran sah. Terima kasih!',
+  });
 }
 
 /** Konversi canvas struk pembayaran menjadi Blob PNG. */
@@ -623,6 +716,16 @@ export function receiptCardBlob(pay, member, opts = {}) {
 /** Unduh gambar PNG struk pembayaran siap kirim lewat WhatsApp. */
 export function downloadReceiptPng(pay, member, opts = {}) {
   triggerCanvasDownload(receiptCardCanvas(pay, member, opts), `Struk-${receiptRefCode(pay)}.png`);
+}
+
+/** Konversi canvas struk pesanan kasir menjadi Blob PNG. */
+export function saleReceiptCardBlob(sale, opts = {}) {
+  return canvasToPngBlob(saleReceiptCardCanvas(sale, opts));
+}
+
+/** Unduh gambar PNG struk pesanan kasir siap kirim lewat WhatsApp. */
+export function downloadSaleReceiptPng(sale, opts = {}) {
+  triggerCanvasDownload(saleReceiptCardCanvas(sale, opts), `Struk-${saleReceiptRefCode(sale)}.png`);
 }
 
 /** Bangun HTML struk pembayaran profesional (mode termal 80mm atau kuitansi A4, selalu kontras terang). */
@@ -717,6 +820,97 @@ export function buildReceiptPrintHtml(pay, member, { settings = {}, kindLabel = 
         <strong>${esc(rupiah(pay.amount))}</strong>
       </div>
       <p class="pr-foot">Simpan struk ini sebagai bukti sah. Scan kartu QR Anda saat masuk &amp; keluar gym. Terima kasih!</p>
+    </div>`;
+}
+
+/** Bangun HTML struk pesanan kasir profesional (mode termal 80mm atau kuitansi A4, selalu kontras terang). */
+export function buildSaleReceiptPrintHtml(sale, { settings = {}, layout = 'thermal' } = {}) {
+  const t = new Date(sale.soldAt);
+  const gymName = settings.gymName || 'Vano Gym';
+  const hours = settings.openTime && settings.closeTime ? `${settings.openTime} – ${settings.closeTime} WIB` : '';
+  const ref = saleReceiptRefCode(sale);
+  const modeBadge = sale.method || 'Tunai';
+  const { items, totalQty, totalAmount } = normalizeSaleReceiptData(sale);
+  const isA4 = layout === 'a4';
+
+  if (isA4) {
+    const a4Rows = items.length
+      ? items.map((it) => `<tr><td><b>${esc(it.itemName)}</b></td><td class="r">${it.qty}</td><td class="r">${esc(rupiah(it.unitPrice))}</td><td class="r"><b>${esc(rupiah(it.subtotal))}</b></td></tr>`).join('')
+      : `<tr><td><b>Pesanan kasir</b></td><td class="r">${totalQty || 1}</td><td class="r">${esc(rupiah(totalAmount))}</td><td class="r"><b>${esc(rupiah(totalAmount))}</b></td></tr>`;
+    return `
+      <div class="pro-receipt pro-receipt-a4">
+        <div class="pr-top">
+          <div class="pr-brand">
+            <img src="img/icon-180.png?v=13" alt="" width="40" height="40">
+            <div>
+              <strong>${esc(gymName)}</strong>
+              <span>Kuitansi Pembayaran Kasir${hours ? ` · Buka ${esc(hours)}` : ''}</span>
+            </div>
+          </div>
+          <div class="pr-status">
+            <span class="pr-badge-lunas">LUNAS</span>
+            <small>${esc(ref)}</small>
+          </div>
+        </div>
+        <div class="pr-meta-grid">
+          <div><span>No. Transaksi</span><b>${esc(ref)}</b></div>
+          <div><span>Tanggal &amp; Jam</span><b>${esc(fmtDateTime(t))}</b></div>
+          <div><span>Metode Bayar</span><b>${esc(modeBadge)}</b></div>
+          <div><span>Petugas Kasir</span><b>${esc(sale.staff || '—')}</b></div>
+          ${sale.note ? `<div style="grid-column:1 / -1"><span>Pembeli / Catatan</span><b>${esc(sale.note)}</b></div>` : ''}
+        </div>
+        <table class="pr-table">
+          <thead><tr><th>Item / Pesanan</th><th class="r">Qty</th><th class="r">Harga</th><th class="r">Subtotal</th></tr></thead>
+          <tbody>${a4Rows}</tbody>
+        </table>
+        <div class="pr-total-box">
+          <span>TOTAL BAYAR (${totalQty} ITEM)</span>
+          <strong>${esc(rupiah(totalAmount))}</strong>
+        </div>
+        <div class="pr-signs">
+          <div><span>Pembeli / Pengunjung</span><div class="pr-sign-line">${esc(sale.note || 'Tamu Kasir')}</div></div>
+          <div><span>Kasir / Admin</span><div class="pr-sign-line">${esc(sale.staff || 'Petugas')}</div></div>
+        </div>
+        <p class="pr-foot">Bukti pembayaran sah diterbitkan oleh kasir ${esc(gymName)}. Terima kasih telah berkunjung.</p>
+      </div>`;
+  }
+
+  const thItems = items.length
+    ? items.map((it) => `
+      <div class="pr-item">
+        <div><b>${esc(it.itemName)}</b><small>${it.qty} × ${esc(rupiah(it.unitPrice))}</small></div>
+        <strong>${esc(rupiah(it.subtotal))}</strong>
+      </div>`).join('')
+    : `<div class="pr-item"><div><b>Pesanan kasir</b></div><strong>${esc(rupiah(totalAmount))}</strong></div>`;
+
+  return `
+    <div class="pro-receipt pro-receipt-thermal">
+      <div class="pr-center">
+        <img src="img/icon-180.png?v=13" alt="" width="34" height="34">
+        <strong>${esc(gymName)}</strong>
+        <span class="pr-subtitle">STRUK PEMBAYARAN KASIR</span>
+        ${hours ? `<small>Jam buka: ${esc(hours)}</small>` : ''}
+      </div>
+      <div class="pr-divider"></div>
+      <div class="pr-kv">
+        <span>No. Struk</span><b>${esc(ref)}</b>
+        <span>Tanggal</span><b>${esc(fmtDateTime(t))}</b>
+        <span>Kasir</span><b>${esc(sale.staff || '—')}</b>
+        <span>Metode</span><b>${esc(modeBadge)}</b>
+        <span>Status</span><b><span class="pr-badge-lunas sm">LUNAS</span></b>
+        ${sale.note ? `<span>Pembeli</span><b>${esc(sale.note)}</b>` : ''}
+      </div>
+      <div class="pr-divider"></div>
+      <div class="pr-items">${thItems}</div>
+      <div class="pr-divider"></div>
+      <div class="pr-kv">
+        <span>Total Item</span><b>${totalQty} item</b>
+      </div>
+      <div class="pr-total-box">
+        <span>TOTAL BAYAR</span>
+        <strong>${esc(rupiah(totalAmount))}</strong>
+      </div>
+      <p class="pr-foot">Simpan struk ini sebagai bukti pembayaran sah. Terima kasih telah berkunjung ke ${esc(gymName)}!</p>
     </div>`;
 }
 
